@@ -4,6 +4,7 @@
 import { api, ApiClient } from '../helper/api.client.js';
 import { toast } from '../helper/toast.js';
 import { setInnerHTML } from '../helper/security.js';
+import { parseRichMenuCatalog, listCatalogSegments } from '../helper/richmenu_catalog.js';
 
 let currentRules = [];
 let allTags = [];
@@ -36,7 +37,7 @@ export async function pageInit(pageData = {}) {
 }
 
 /**
- * LM-4D：列出這個官方帳號已連結（使用中）產品的 product_key，當作「產品分眾」輸入框的提示。
+ * LM-4D / LM-4M：載入已連結產品的 product_key 與已註冊的分眾清單（供下拉快選與輸入提示）。
  * 需要 Bridge 開啟；任何失敗都安靜略過。
  */
 async function loadProductKeys() {
@@ -48,19 +49,63 @@ async function loadProductKeys() {
         const team = await get('/team/members');
         const botId = team && typeof team.botId === 'string' ? team.botId : null;
         if (!botId) return;
-        const data = await get('/bridge/v1/admin/links', { 'X-Bot-Id': botId });
-        const keys = [...new Set((data?.links || [])
-            .filter(l => l && l.status === 'active' && typeof l.product_key === 'string' && /^[a-z][a-z0-9]{1,15}$/.test(l.product_key))
-            .map(l => l.product_key))];
+
+        let keys = [];
+        let registeredSegments = [];
+        const catRaw = await get('/bridge/v1/admin/richmenu-catalog', { 'X-Bot-Id': botId });
+        if (catRaw) {
+            const extracted = listCatalogSegments(parseRichMenuCatalog(catRaw));
+            keys = extracted.productKeys;
+            registeredSegments = extracted.segments;
+        }
+        if (keys.length === 0) {
+            const data = await get('/bridge/v1/admin/links', { 'X-Bot-Id': botId });
+            keys = [...new Set((data?.links || [])
+                .filter(l => l && l.status === 'active' && typeof l.product_key === 'string' && /^[a-z][a-z0-9]{1,15}$/.test(l.product_key))
+                .map(l => l.product_key))];
+        }
+
+        const catSelect = document.getElementById('segmentCatalogSelect');
+        const segInput = document.getElementById('segmentInput');
+        if (catSelect && registeredSegments.length > 0) {
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = '從已註冊的產品分眾快速選擇…';
+            const opts = registeredSegments.map((s) => {
+                const o = document.createElement('option');
+                o.value = s.value;
+                o.textContent = `${s.productName} — ${s.label} (${s.value})`;
+                return o;
+            });
+            catSelect.replaceChildren(placeholder, ...opts);
+            catSelect.style.display = '';
+            catSelect.onchange = () => {
+                if (catSelect.value && segInput) segInput.value = catSelect.value;
+            };
+        }
+
         const list = document.getElementById('productKeyList');
         const hint = document.getElementById('productKeyHint');
-        if (!list || keys.length === 0) return;
-        list.replaceChildren(...keys.map(k => {
-            const opt = document.createElement('option');
-            opt.value = `${k}:`;
-            return opt;
-        }));
-        if (hint) hint.textContent = `已連結的產品：${keys.join('、')}（分眾名稱由產品決定，例如 ${keys[0]}:vip）`;
+        if (!list || (keys.length === 0 && registeredSegments.length === 0)) return;
+        const datalistNodes = [
+            ...registeredSegments.map((s) => {
+                const opt = document.createElement('option');
+                opt.value = s.value;
+                opt.label = `${s.productName} — ${s.label}`;
+                return opt;
+            }),
+            ...keys.map((k) => {
+                const opt = document.createElement('option');
+                opt.value = `${k}:`;
+                return opt;
+            }),
+        ];
+        list.replaceChildren(...datalistNodes);
+        if (hint && keys.length > 0) {
+            hint.textContent = registeredSegments.length > 0
+                ? `已連結的產品：${keys.join('、')}（可從上方選單直接挑選，或手動輸入如 ${registeredSegments[0].value}）`
+                : `已連結的產品：${keys.join('、')}（分眾名稱由產品決定，例如 ${keys[0]}:vip）`;
+        }
     } catch {
         // 提示而已，略過
     }

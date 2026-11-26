@@ -4,6 +4,11 @@ import { showLoader, hideLoader } from '../js/shared/loader.js';
 import { apiBase } from "../env/config.js";
 import { getAuthHeaders } from "./state.js";
 import { clampActionLabel } from "./action_label.js";
+import {
+  flattenCatalogItems,
+  matchActionToCatalogItem,
+  describeUnavailableReason,
+} from "./richmenu_catalog.js";
 
 // 🎯 版本資訊
 export const HELPER_VERSION = "2.1.0"; // Bump version for refactoring
@@ -329,14 +334,15 @@ export const messageTypeLabels = {
   datetimepicker: "日期時間選擇器",
   camera: "相機",
   cameraRoll: "相簿",
-  richmenuswitch: "Rich Menu切換"
+  richmenuswitch: "Rich Menu切換",
+  product: "產品功能（已連結產品）"
 };
 
 // 🔗 各訊息類型對應支援的 action type
 export const messageTypeActionSupport = {
   flex: ["postback", "message", "uri", "keyword", "datetimepicker", "camera", "cameraRoll", "location", "richmenuswitch"],
   imagemap: ["uri", "message", "keyword", "postback"],
-  richmenu: ["message", "uri", "keyword", "richmenuswitch"],
+  richmenu: ["message", "uri", "keyword", "postback", "product", "richmenuswitch"],
   quickReply: ["postback", "message", "uri", "keyword", "datetimepicker", "camera", "cameraRoll", "location"],
 };
 
@@ -344,7 +350,7 @@ export const messageTypeActionSupport = {
 const supportMap = {
   keywords: ["text", "imagemap", "flex", "image", "uri", "postback"],
   imagemap: ["uri", "keyword", "imagemap", "postback"],
-  richmenu: ["message", "keyword", "uri", "postback", "richmenuswitch"],
+  richmenu: ["message", "keyword", "uri", "postback", "product", "richmenuswitch"],
   flex: ["message", "keyword", "uri", "postback", "imagemap", "datetimepicker", "camera", "cameraRoll", "location"],
   welcome: ["message", "imagemap", "flex", "image", "uri", "postback"],
   default: ["message", "uri", "postback"]
@@ -458,7 +464,12 @@ export function waitForGlobalVar(varName, timeout = 5000) {
 // 🧩 產生動態訊息輸入 UI 區塊
 export async function generateReplyInputUI({ builder, userId, onSelect, initialReply = null, customData = {} }) {
   const types = getSupportedMsgTypes(builder);
-  const defaultType = initialReply ? initialReply.type : types[0];
+  const matchedProductItem = (builder === "richmenu" && initialReply && customData.productCatalog)
+    ? matchActionToCatalogItem(initialReply, customData.productCatalog)
+    : null;
+  const defaultType = matchedProductItem
+    ? "product"
+    : (initialReply ? initialReply.type : types[0]);
 
   const container = document.createElement("div");
   container.id = "reply-dynamic-fields";
@@ -472,7 +483,7 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
     typeSelect.appendChild(opt);
   });
   if (initialReply) {
-    typeSelect.value = initialReply.type;
+    typeSelect.value = defaultType;
   }
   container.appendChild(typeSelect);
 
@@ -480,7 +491,7 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
   container.appendChild(inputContainer);
 
   async function renderInputByType(selectedType, initialValue = null) {
-    inputContainer.innerHTML = "";
+    inputContainer.replaceChildren();
 
     if (["text", "uri", "message"].includes(selectedType)) {
       const input = document.createElement("input");
@@ -556,6 +567,106 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
         pageSelector.value = initialValue.richMenuAliasId;
       }
       inputContainer.appendChild(pageSelector);
+      return;
+    }
+
+    // LM-4M：從已連結產品（如 Image Picker）註冊的能力清單直接選用
+    if (selectedType === "product") {
+      const catalog = customData.productCatalog || { products: [] };
+      const allItems = flattenCatalogItems(catalog);
+      if (allItems.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "alert alert-info small mb-0";
+        empty.textContent = "目前沒有已連結產品註冊的可選功能。請先在「系統整合」確認已連結產品（例如 Image Picker）。";
+        inputContainer.appendChild(empty);
+        return;
+      }
+
+      const select = document.createElement("select");
+      select.className = "form-select main-reply-input";
+      select.dataset.productCatalog = "1";
+      select.dataset.catalogItems = JSON.stringify(allItems);
+
+      const kindText = { postback: "即時回覆", identity: "LINE 身分頁", uri: "開啟網頁" };
+      for (const prod of catalog.products || []) {
+        if (!prod.items || prod.items.length === 0) continue;
+        const group = document.createElement("optgroup");
+        group.label = prod.productName;
+        for (const it of prod.items) {
+          const opt = document.createElement("option");
+          opt.value = it.optionKey;
+          const tag = kindText[it.kind] || it.kind;
+          opt.textContent = `${it.label}（${tag}${it.available ? "" : "・尚未啟用"}）`;
+          group.appendChild(opt);
+        }
+        select.appendChild(group);
+      }
+
+      const initialMatch = initialValue ? matchActionToCatalogItem(initialValue, catalog) : null;
+      if (initialMatch) {
+        select.value = initialMatch.optionKey;
+      }
+
+      const detailBox = document.createElement("div");
+      detailBox.className = "mt-2";
+
+      const labelWrap = document.createElement("div");
+      labelWrap.className = "mt-2";
+      const labelTitle = document.createElement("label");
+      labelTitle.className = "form-label small text-muted mb-1";
+      labelTitle.textContent = "按鈕標籤（最多 20 字，無障礙讀屏與後台顯示用）";
+      const labelInput = document.createElement("input");
+      labelInput.type = "text";
+      labelInput.className = "form-control form-control-sm";
+      labelInput.id = "product-action-label-input";
+      labelInput.maxLength = 20;
+      labelWrap.append(labelTitle, labelInput);
+
+      const refreshDetail = (preserveCustomLabel) => {
+        detailBox.replaceChildren();
+        const picked = allItems.find((x) => x.optionKey === select.value) || allItems[0];
+        if (!picked) return;
+        if (!preserveCustomLabel) {
+          labelInput.value = picked.label || "";
+        }
+        if (picked.description) {
+          const desc = document.createElement("div");
+          desc.className = "form-text mb-1";
+          desc.textContent = picked.description;
+          detailBox.appendChild(desc);
+        }
+        if (!picked.available) {
+          const warn = document.createElement("div");
+          warn.className = "alert alert-warning small py-2 mb-0";
+          warn.textContent = describeUnavailableReason(picked.unavailableReason);
+          detailBox.appendChild(warn);
+        } else if (picked.lineAction) {
+          const meta = document.createElement("div");
+          meta.className = "small text-muted text-break";
+          meta.textContent = picked.lineAction.type === "postback"
+            ? `自動帶入回傳資料：${picked.lineAction.data}`
+            : `自動帶入網址：${picked.lineAction.uri}`;
+          detailBox.appendChild(meta);
+          if (typeof onSelect === "function") {
+            onSelect(picked.lineAction.type, {
+              ...picked.lineAction,
+              label: clampActionLabel(labelInput.value.trim()) || picked.lineAction.label,
+            });
+          }
+        }
+      };
+
+      if (initialMatch && initialValue && typeof initialValue.label === "string" && initialValue.label.trim() !== "") {
+        labelInput.value = initialValue.label.trim().slice(0, 20);
+        refreshDetail(true);
+      } else {
+        refreshDetail(false);
+      }
+
+      select.addEventListener("change", () => refreshDetail(false));
+      labelInput.addEventListener("input", () => refreshDetail(true));
+
+      inputContainer.append(select, detailBox, labelWrap);
       return;
     }
 
@@ -726,6 +837,26 @@ export function getCurrentReplyInput() {
     }
   } else if (select) {
     value = select.value;
+    if (type === 'product' && select.dataset.productCatalog) {
+      let allItems = [];
+      try {
+        allItems = select.dataset.catalogItems ? JSON.parse(select.dataset.catalogItems) : [];
+      } catch {
+        allItems = [];
+      }
+      const picked = allItems.find((x) => x.optionKey === value);
+      if (!picked || !picked.available || !picked.lineAction) {
+        alert(describeUnavailableReason(picked && picked.unavailableReason));
+        return null;
+      }
+      const labelInput = inputContainer.querySelector("#product-action-label-input");
+      const customLabel = labelInput ? clampActionLabel(labelInput.value.trim()) : undefined;
+      item = {
+        ...picked.lineAction,
+        label: customLabel || picked.lineAction.label,
+      };
+      return { type: item.type, value, item };
+    }
     if (type === 'richmenuswitch') {
       const selectedOption = select.options[select.selectedIndex];
       item = {

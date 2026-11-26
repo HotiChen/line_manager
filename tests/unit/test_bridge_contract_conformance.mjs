@@ -55,6 +55,8 @@ const TOKEN = OP('POST', '/bridge/v1/links/token');
 const LINK_GET = OP('GET', '/bridge/v1/links/{link_id}');
 const LINK_DELETE = OP('DELETE', '/bridge/v1/links/{link_id}');
 const LINK_ROTATE = OP('POST', '/bridge/v1/links/{link_id}/rotate-key');
+const LINK_CATALOG_GET = OP('GET', '/bridge/v1/links/{link_id}/catalog');
+const LINK_CATALOG_PUT = OP('PUT', '/bridge/v1/links/{link_id}/catalog');
 const BIND = OP('POST', '/bridge/v1/contacts/bind-tokens');
 const CONTACT_GET = OP('GET', '/bridge/v1/contacts/{external_contact_ref}');
 const CONTACT_DELETE = OP('DELETE', '/bridge/v1/contacts/{external_contact_ref}');
@@ -384,6 +386,75 @@ describe('POST /bridge/v1/links/{link_id}/rotate-key', () => {
         expectErr(await rotate(KEY_A, LNK_B), 404, 'NOT_FOUND', false);
     });
 
+});
+
+describe('GET /bridge/v1/links/{link_id}/catalog', () => {
+    const getCat = (key, linkId = LNK_A, e = env) => call(LINK_CATALOG_GET, 'GET', `/bridge/v1/links/${linkId}/catalog`, { key, e });
+    sharedFailures('GET /links/{link_id}/catalog', (key, e) => getCat(key, LNK_A, e), 'link:manage');
+
+    it('200 Catalog（預設空陣列，Cache-Control: no-store）', async () => {
+        const r = await getCat(KEY_A);
+        assert.equal(r.res.status, 200, r.text);
+        assert.deepEqual(r.body, { items: [], segments: [] });
+    });
+
+    it('404 NOT_FOUND：別條連結的 id、格式不對的 id', async () => {
+        expectErr(await getCat(KEY_A, LNK_B), 404, 'NOT_FOUND', false);
+        expectErr(await getCat(KEY_A, 'lnk_bad'), 404, 'NOT_FOUND', false);
+    });
+});
+
+describe('PUT /bridge/v1/links/{link_id}/catalog', () => {
+    const putCat = (key, body = { items: [] }, linkId = LNK_A, e = env, extra = {}) =>
+        call(LINK_CATALOG_PUT, 'PUT', `/bridge/v1/links/${linkId}/catalog`, { key, body, e, ...extra });
+    sharedFailures('PUT /links/{link_id}/catalog', (key, e) => putCat(key, { items: [] }, LNK_A, e), 'link:manage');
+
+    it('204 已更新（無本文、Cache-Control: no-store），GET 可讀回', async () => {
+        await setDomains(PRD_A, ['picker.example.com']);
+        await d1.db.prepare('UPDATE products SET product_key = ?2 WHERE product_id = ?1').bind(PRD_A, 'ip').run();
+        const payload = {
+            items: [
+                { id: 'plans', kind: 'postback', label: '工作室方案', action: 'plans' },
+                { id: 'portfolio', kind: 'uri', label: '作品集', url: 'https://picker.example.com/p' },
+            ],
+            segments: [{ segment: 'vip', label: 'VIP 熟客' }],
+        };
+        const r = await putCat(KEY_A, payload);
+        assert.equal(r.res.status, 204, r.text);
+        assert.equal(r.text, '');
+        const got = await call(LINK_CATALOG_GET, 'GET', `/bridge/v1/links/${LNK_A}/catalog`, { key: KEY_A });
+        assert.equal(got.res.status, 200);
+        assert.equal(got.body.items.length, 2);
+        assert.equal(got.body.segments.length, 1);
+    });
+
+    it('400 INVALID_REQUEST：格式錯誤、非 JSON、未知欄位', async () => {
+        expectErr(await putCat(KEY_A, { unknown: 1 }), 400, 'INVALID_REQUEST', false);
+        expectErr(await putCat(KEY_A, 'not-json', LNK_A, env, { raw: true }), 400, 'INVALID_REQUEST', false);
+    });
+
+    it('404 NOT_FOUND：別條連結的 id', async () => {
+        expectErr(await putCat(KEY_A, { items: [] }, LNK_B), 404, 'NOT_FOUND', false);
+    });
+
+    it('422 INVALID_URL_DOMAIN：kind=uri 的主機不在 url_domains 內', async () => {
+        await setDomains(PRD_A, ['picker.example.com']);
+        expectErr(
+            await putCat(KEY_A, { items: [{ id: 'bad', kind: 'uri', label: '外站', url: 'https://evil.example.com/a' }] }),
+            422,
+            'INVALID_URL_DOMAIN',
+            false
+        );
+    });
+
+    it('429 RATE_LIMITED + Retry-After（每連結每分鐘 30 次）', async () => {
+        await withPinnedWindow(async () => {
+            let last;
+            for (let i = 0; i < 31; i++) last = await putCat(KEY_A, { items: [] });
+            expectErr(last, 429, 'RATE_LIMITED', true);
+            assert.match(last.res.headers.get('Retry-After'), /^[1-9]\d*$/);
+        });
+    });
 });
 
 // ───────────────────────── /contacts ─────────────────────────

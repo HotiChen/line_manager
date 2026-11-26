@@ -181,6 +181,8 @@ export const CONFORMANCE = Object.freeze({
     'GET /bridge/v1/links/{link_id}': ['200', '401', '403', '404', '503'],
     'DELETE /bridge/v1/links/{link_id}': ['204', '401', '403', '404', '503'],
     'POST /bridge/v1/links/{link_id}/rotate-key': ['200', '401', '403', '404', '503'],
+    'GET /bridge/v1/links/{link_id}/catalog': ['200', '401', '403', '404', '503'],
+    'PUT /bridge/v1/links/{link_id}/catalog': ['204', '400', '401', '403', '404', '422', '429', '503'],
     'POST /bridge/v1/contacts/bind-tokens': ['201', '400', '401', '403', '429', '503'],
     'GET /bridge/v1/contacts/{external_contact_ref}': ['200', '401', '403', '404', '503'],
     'DELETE /bridge/v1/contacts/{external_contact_ref}': ['204', '401', '403', '404', '503'],

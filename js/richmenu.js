@@ -4,7 +4,8 @@ import { showLoader, hideLoader, LoadingManager } from './shared/loader.js';
 import { setInnerHTML } from "../helper/security.js";
 import { processImageFor } from './image.helper.js';
 import { getUserId, setUserId, apiBase } from "../helper/state.js";
-import { api } from "../helper/api.client.js";
+import { api, ApiClient } from "../helper/api.client.js";
+import { parseRichMenuCatalog, formatRichMenuAreaDisplay } from "../helper/richmenu_catalog.js";
 import {
   detectBuilder,
   getSupportedMsgTypes,
@@ -47,6 +48,28 @@ let endPoint = null;
 let selectedAreas = [];
 let imgDiamenions = [];
 let defaultRichmenuId = null;
+let productCatalog = { identityVerified: false, products: [] };
+let productCatalogLoaded = false;
+
+async function loadRichMenuCatalog() {
+  try {
+    const get = async (path, headers) => {
+      const res = await ApiClient.request('GET', path, null, { rawResponse: true, showErrorToast: false, customHeaders: headers });
+      return res.ok ? res.json() : null;
+    };
+    const team = await get('/team/members');
+    const botId = team && typeof team.botId === 'string' ? team.botId : null;
+    if (!botId) return productCatalog;
+    const data = await get('/bridge/v1/admin/richmenu-catalog', { 'X-Bot-Id': botId });
+    if (data) {
+      productCatalog = parseRichMenuCatalog(data);
+      productCatalogLoaded = true;
+    }
+  } catch {
+    // Bridge 未啟用或非 owner 時靜默略過，不影響既有選單功能
+  }
+  return productCatalog;
+}
 
 
 let isCloningRichmenu = false;
@@ -242,6 +265,10 @@ async function openEditModal(area, index) {
   setInnerHTML(container, `<p class="text-muted text-center py-3"><span class="spinner-border spinner-border-sm me-2"></span>載入中...</p>`);
   modal.show();
 
+  if (!productCatalogLoaded) {
+    await loadRichMenuCatalog();
+  }
+
   const initialReply = (index !== -1 && area.action) ? area.action : null;
 
   // 使用 helper 產生動態 UI
@@ -251,7 +278,8 @@ async function openEditModal(area, index) {
     initialReply,
     customData: {
       richmenus: allRichmenus,
-      currentMenuName: currentRichmenu?.name || ''
+      currentMenuName: currentRichmenu?.name || '',
+      productCatalog
     }
   });
   setInnerHTML(container, '');
@@ -330,9 +358,13 @@ async function openEditModal(area, index) {
       const action = areaInfo.action || {};
       let actionText = '無動作';
       let contentText = '-';
+      const formatted = formatRichMenuAreaDisplay(action, productCatalog);
 
       // 根據動作類型設定顯示文字
-      switch (action.type) {
+      if (formatted.isProductItem) {
+        actionText = '🧩 產品功能';
+        contentText = formatted.displayText;
+      } else switch (action.type) {
         case 'uri':
           actionText = '🔗 開啟網址';
           contentText = action.uri || '-';
@@ -343,7 +375,7 @@ async function openEditModal(area, index) {
           break;
         case 'postback':
           actionText = '📤 Postback';
-          contentText = '不顯示';
+          contentText = formatted.displayText || action.data || '-';
           break;
         case 'richmenuswitch':
           actionText = '📱 切換選單';
@@ -685,10 +717,15 @@ function updateAreasTable() {
     // 獲取動作資訊
     const action = area.action || {};
     const actionType = action.type || "uri";
-    const config = typeConfig[actionType] || { icon: '❓', label: actionType, color: 'secondary' };
+    const formatted = formatRichMenuAreaDisplay(action, productCatalog);
+    const config = formatted.isProductItem
+      ? { icon: '🧩', label: '產品功能', color: 'dark' }
+      : (typeConfig[actionType] || { icon: '❓', label: actionType, color: 'secondary' });
 
     let actionDisplay = "";
-    switch (actionType) {
+    if (formatted.isProductItem) {
+      actionDisplay = formatted.displayText;
+    } else switch (actionType) {
       case "uri":
         actionDisplay = action.uri || action.data || "";
         break;
@@ -699,7 +736,7 @@ function updateAreasTable() {
         actionDisplay = action.keyword || action.text || action.data || "";
         break;
       case "postback":
-        actionDisplay = "不顯示";
+        actionDisplay = formatted.displayText || action.data || "";
         break;
       case "richmenuswitch":
         // 優先顯示 label（richmenu 名稱）
@@ -817,9 +854,13 @@ function updateAreasTable() {
       const action = areaInfo.action || {};
       let actionText = '無動作';
       let contentText = '-';
+      const delFormatted = formatRichMenuAreaDisplay(action, productCatalog);
 
       // 根據動作類型設定顯示文字
-      switch (action.type) {
+      if (delFormatted.isProductItem) {
+        actionText = '🧩 產品功能';
+        contentText = delFormatted.displayText;
+      } else switch (action.type) {
         case 'uri':
           actionText = '🔗 開啟網址';
           contentText = action.uri || '-';
@@ -830,7 +871,7 @@ function updateAreasTable() {
           break;
         case 'postback':
           actionText = '📤 Postback';
-          contentText = '不顯示';
+          contentText = delFormatted.displayText || action.data || '-';
           break;
         case 'richmenuswitch':
           actionText = '📱 切換選單';
@@ -1677,6 +1718,7 @@ export async function pageInit(pageData) {
   const userId = getUserId();
 
   // Directly fetch the rich menu list as the project is now set globally.
+  loadRichMenuCatalog().then(() => updateAreasTable());
   await fetchRichMenuList();
 
   // 🆕 检查 URL 参数（从 Flow Designer 跳转过来）

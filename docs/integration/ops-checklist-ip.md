@@ -39,11 +39,13 @@
 | Rich Menu「我的相片」網址按鈕 `https://liff.line.me/1661215693-0Y7057vq?p=ip` | LM 後台 | 2026-11-25 夜 Tim 設好 |
 | 手機實測「我的相片」（已綁定客人） | 手機 | 2026-11-25 夜通過。未綁定客人的畫面（`mine.html#e=bind`）還沒看過 |
 | D1 遷移補齊（`bridge-db-dev`，開發） | LM | 2026-11-26 Tim 在 D1 Console 補貼 0003、0004 與 0005 漏掉的 `ALTER TABLE contacts ADD COLUMN segment`；查 `sqlite_master` 得 14 張表（不含 `_cf_KV`、`sqlite_sequence`）、13 個 index，`bind_codes`、`contacts`、`counters`、`flags` 都在，`bind_codes.allow_rebind`、`contacts.segment`、`products.product_key` 三個欄位都在 —— 與正式庫 `bridge-db` 一致 |
+| 選單能力目錄（LM-4M：產品預設＋連結動態註冊＋Rich Menu／備用訊息／分眾下拉） | LM | 2026-11-26 LM 側程式、契約（`GET\|PUT /bridge/v1/links/{link_id}/catalog`）與測試完成；待套用 `0008_bridge_catalog.sql` 並部署 |
 
 ## 還沒做（依順序）
 
 | # | 項目 | 哪邊 | 備註 |
 |---|---|---|---|
+| 0 | 套用 D1 遷移 `0008_bridge_catalog.sql`（`bridge-db` 與 `bridge-db-dev`）→ 部署 LM → 營運 `PATCH` 補 IP 預設 `catalog`、IP 側補 `PUT /links/{id}/catalog` | 兩邊 | 先貼 SQL 再部署 LM；預設 `catalog` 設好後 Rich Menu 即可直接下拉選「我的相片／工作室方案／查詢進度」 |
 | 1 | 確認未綁定客人的「我的相片」畫面 | 手機 | 未綁定會導到 `mine.html#e=bind`。已綁定那條路徑 2026-11-25 夜實測過 |
 | 2 | 處理 L2 審查的三個「應修」 | IP | ①identity 節流只有全站 key、沒有 per-IP ②公開路由每次請求跑無索引全表 DELETE，且在 cap 之前 ③`main` 上兩個 D1 statement 預算測試是紅的（3028/3030），10 分鐘 cron 距上限只剩 8 句 |
 | 3 | push `review/l2-security` 或把報告併進 `main` | IP | 報告目前只在本機 |

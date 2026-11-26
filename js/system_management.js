@@ -16,6 +16,7 @@ import { showConfirm } from '../helper/modal.helper.js';
 import { apiBase } from '../helper/state.js';
 import { SCOPES, validateSystemId, buildCreatePayload, buildCurlExample, describeError } from '../helper/system_form.js';
 import { normalizeLinks, scopeShortLabel, formatIsoTime, describeLinkError, buildFallbackPayload, describeFallbackError, buildIdentityPayload, describeIdentityError } from '../helper/link_authorize_form.js';
+import { parseRichMenuCatalog, listCatalogFallbackActions } from '../helper/richmenu_catalog.js';
 
 let botId = null;
 let busy = false;
@@ -234,7 +235,13 @@ function toggleFallbackEditor(link, container) {
 
 async function renderFallbackEditor(link, editor) {
   editor.replaceChildren(h('div', { class: 'text-muted small', text: '載入中…' }));
-  const loaded = await loadFallbacks(link);
+  const [loaded, catRes] = await Promise.all([
+    loadFallbacks(link),
+    call('GET', '/bridge/v1/admin/richmenu-catalog', null, { 'X-Bot-Id': botId }),
+  ]);
+  const registeredActions = catRes.ok
+    ? listCatalogFallbackActions(parseRichMenuCatalog(catRes.data), link.productKey)
+    : [];
   const field = (label, input) => h('div', { class: 'mb-2' }, h('label', { class: 'form-label small mb-1', text: label }), input);
   const action = h('input', { class: 'form-control form-control-sm', placeholder: 'plans', maxlength: '32', autocomplete: 'off' });
   const title = h('input', { class: 'form-control form-control-sm', maxlength: '40' });
@@ -248,6 +255,28 @@ async function renderFallbackEditor(link, editor) {
     label.value = (row.content.action && row.content.action.label) || '';
     url.value = (row.content.action && row.content.action.url) || '';
   };
+  const actionPicker = registeredActions.length > 0
+    ? h(
+        'select',
+        {
+          class: 'form-select form-select-sm mb-2',
+          onchange: (e) => {
+            const val = e.currentTarget.value;
+            if (!val) return;
+            const existingRow = !loaded.error && loaded.rows.find((r) => r.action === val);
+            if (existingRow) {
+              fill(existingRow);
+              return;
+            }
+            const meta = registeredActions.find((a) => a.action === val);
+            action.value = val;
+            if (meta && title.value.trim() === '') title.value = meta.label;
+          },
+        },
+        h('option', { value: '', text: '從已註冊的產品動作快速帶入…' }),
+        registeredActions.map((a) => h('option', { value: a.action, text: `${a.action} — ${a.label}` }))
+      )
+    : null;
   const list = loaded.error
     ? h('div', { class: 'text-danger small', text: loaded.error })
     : h(
@@ -279,6 +308,7 @@ async function renderFallbackEditor(link, editor) {
   editor.replaceChildren(
     h('div', { class: 'fw-semibold small mb-2', text: '無法回應時的備用訊息' }),
     list,
+    actionPicker ? field('已註冊動作快選', actionPicker) : null,
     field('動作名稱（對應 Rich Menu 的 px:' + link.productKey + ':動作）', action),
     field('標題', title),
     field('內文', text),
