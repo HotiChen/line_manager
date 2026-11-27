@@ -8,6 +8,8 @@ import {
 import { getUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
 import { ApiClient as api } from '../helper/api.client.js';
+import { parseRichMenuCatalog } from '../helper/richmenu_catalog.js';
+import { formatFlowActionLabel } from '../helper/flow_bridge.js';
 
 /**
  * 流程設計器資料載入器
@@ -20,14 +22,18 @@ export class FlowDataLoader {
             flexMessages: null,
             imagemaps: null,
             keywords: null,
-            projects: null
+            projects: null,
+            productCatalog: null,
+            segmentedRules: null
         };
         this.locks = {
             richmenus: false,
             flexMessages: false,
             imagemaps: false,
             keywords: false,
-            projects: false
+            projects: false,
+            productCatalog: false,
+            segmentedRules: false
         };
 
         // 自動載入
@@ -143,23 +149,10 @@ export class FlowDataLoader {
     }
 
     /**
-     * 取得 action 的顯示標籤
+     * 取得 action 的顯示標籤（支援 LM-4M 產品目錄反查）
      */
     getActionLabel(action) {
-        if (!action) return '未設定';
-
-        switch (action.type) {
-            case 'message':
-                return `💬 ${action.text?.substring(0, 15) || '訊息'}`;
-            case 'uri':
-                return `🔗 ${action.label || 'URL'}`;
-            case 'postback':
-                return `📦 ${action.label || 'Postback'}`;
-            case 'richmenuswitch':
-                return `🔄 ${action.label || '切換選單'}`;
-            default:
-                return action.type;
-        }
+        return formatFlowActionLabel(action, this.cache.productCatalog);
     }
 
     /**
@@ -313,6 +306,48 @@ export class FlowDataLoader {
         }
     }
 
+    async loadProductCatalog() {
+        if (this.cache.productCatalog) return this.cache.productCatalog;
+        if (this.locks.productCatalog) return { identityVerified: false, products: [] };
+        this.locks.productCatalog = true;
+        try {
+            const get = async (path, headers) => {
+                const res = await api.request('GET', path, null, { rawResponse: true, showErrorToast: false, customHeaders: headers });
+                return res.ok ? res.json() : null;
+            };
+            const team = await get('/team/members');
+            const botId = team && typeof team.botId === 'string' ? team.botId : null;
+            if (!botId) {
+                this.cache.productCatalog = { identityVerified: false, products: [] };
+                return this.cache.productCatalog;
+            }
+            const data = await get('/bridge/v1/admin/richmenu-catalog', { 'X-Bot-Id': botId });
+            this.cache.productCatalog = parseRichMenuCatalog(data);
+            return this.cache.productCatalog;
+        } catch {
+            this.cache.productCatalog = { identityVerified: false, products: [] };
+            return this.cache.productCatalog;
+        } finally {
+            this.locks.productCatalog = false;
+        }
+    }
+
+    async loadSegmentedRules() {
+        if (this.cache.segmentedRules) return this.cache.segmentedRules;
+        if (this.locks.segmentedRules) return [];
+        this.locks.segmentedRules = true;
+        try {
+            const res = await api.get('/richmenu/segmented/list', { showErrorToast: false });
+            this.cache.segmentedRules = (!res?.error && Array.isArray(res?.rules)) ? res.rules : [];
+            return this.cache.segmentedRules;
+        } catch {
+            this.cache.segmentedRules = [];
+            return [];
+        } finally {
+            this.locks.segmentedRules = false;
+        }
+    }
+
     /**
      * 清除快取
      */
@@ -322,7 +357,9 @@ export class FlowDataLoader {
             flexMessages: null,
             imagemaps: null,
             keywords: null,
-            projects: null
+            projects: null,
+            productCatalog: null,
+            segmentedRules: null
         };
     }
 
@@ -346,6 +383,12 @@ export class FlowDataLoader {
             case 'project':
                 this.cache.projects = null;
                 return await this.loadProjects();
+            case 'productCatalog':
+                this.cache.productCatalog = null;
+                return await this.loadProductCatalog();
+            case 'segmentedRules':
+                this.cache.segmentedRules = null;
+                return await this.loadSegmentedRules();
             default:
                 console.warn('未知的資料類型:', type);
                 return [];
@@ -362,7 +405,9 @@ export class FlowDataLoader {
             this.loadFlexMessages(),
             this.loadImagemaps(),
             this.loadKeywords(),
-            this.loadProjects()
+            this.loadProjects(),
+            this.loadProductCatalog(),
+            this.loadSegmentedRules()
         ]);
 
         const summary = {

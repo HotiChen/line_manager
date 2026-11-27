@@ -9,6 +9,7 @@ import { dataLoader } from './flow_designer_data_loader.js';
 import FlowNodeAdapter from './flow_node_adapter.js';
 import { ApiClient as api } from '../helper/api.client.js';
 import { setInnerHTML } from '../helper/security.js';
+import { extractKeywordRulesFromFlow, summarizeSegmentedEntryRules } from '../helper/flow_bridge.js';
 
 function escapeHtml(str) {
     if (typeof str !== 'string') return str;
@@ -5129,6 +5130,302 @@ export class FlowDesigner {
         } catch (err) {
             console.error('載入流程列表失敗:', err);
             toast.error('無法取得流程列表');
+        } finally {
+            hideLoader();
+        }
+    }
+
+    /**
+     * 建立純 DOM Bootstrap Modal 的共用輔助
+     */
+    _createDomModal(titleText, iconClass, sizeClass = 'modal-lg') {
+        const modalEl = document.createElement('div');
+        modalEl.className = 'modal fade';
+        modalEl.tabIndex = -1;
+
+        const dialog = document.createElement('div');
+        dialog.className = `modal-dialog ${sizeClass} modal-dialog-centered modal-dialog-scrollable`;
+        const content = document.createElement('div');
+        content.className = 'modal-content';
+
+        const header = document.createElement('div');
+        header.className = 'modal-header';
+        const title = document.createElement('h5');
+        title.className = 'modal-title d-flex align-items-center gap-2';
+        const icon = document.createElement('i');
+        icon.className = `bi ${iconClass}`;
+        const titleSpan = document.createElement('span');
+        titleSpan.textContent = titleText;
+        title.append(icon, titleSpan);
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'btn-close';
+        closeBtn.setAttribute('data-bs-dismiss', 'modal');
+        header.append(title, closeBtn);
+
+        const body = document.createElement('div');
+        body.className = 'modal-body';
+
+        const footer = document.createElement('div');
+        footer.className = 'modal-footer';
+
+        content.append(header, body, footer);
+        dialog.appendChild(content);
+        modalEl.appendChild(dialog);
+        document.body.appendChild(modalEl);
+
+        const bsModal = new bootstrap.Modal(modalEl);
+        modalEl.addEventListener('hidden.bs.modal', () => modalEl.remove());
+        return { modalEl, bsModal, body, footer };
+    }
+
+    /**
+     * 路線 A：將畫布上的「關鍵字 → 回覆節點」一鍵發佈到 LM `/keyword/save` 立即生效
+     */
+    async showPublishKeywordsModal() {
+        const { rules, skipped } = extractKeywordRulesFromFlow(this.nodes, this.edges);
+        const { bsModal, body, footer } = this._createDomModal('發佈關鍵字規則至 LINE', 'bi-rocket-takeoff text-success');
+
+        if (rules.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'alert alert-info mb-0';
+            empty.textContent = '畫布上目前沒有可發佈的「關鍵字 → 回覆節點（文字 / Flex / Imagemap）」連線。請先放置關鍵字節點並連到回覆節點。';
+            body.appendChild(empty);
+        } else {
+            const intro = document.createElement('p');
+            intro.className = 'small text-muted';
+            intro.textContent = `即將同步 ${rules.length} 條關鍵字自動回覆到目前的 LINE 官方帳號（同名關鍵字將更新為畫布內容，立即生效）：`;
+            body.appendChild(intro);
+
+            const list = document.createElement('ul');
+            list.className = 'list-group mb-3';
+            for (const r of rules) {
+                const li = document.createElement('li');
+                li.className = 'list-group-item d-flex justify-content-between align-items-center';
+                const left = document.createElement('div');
+                const kw = document.createElement('strong');
+                kw.textContent = r.keyword;
+                const meta = document.createElement('div');
+                meta.className = 'small text-muted';
+                meta.textContent = `回覆類型：${r.replies.map((x) => x.type).join('、')}` + (r.addTags.length ? `｜自動貼標：${r.addTags.join(', ')}` : '');
+                left.append(kw, meta);
+                const badge = document.createElement('span');
+                badge.className = 'badge bg-primary rounded-pill';
+                badge.textContent = `${r.replies.length} 則`;
+                li.append(left, badge);
+                list.appendChild(li);
+            }
+            body.appendChild(list);
+        }
+
+        if (skipped.length > 0) {
+            const warn = document.createElement('div');
+            warn.className = 'alert alert-warning small mb-0';
+            const title = document.createElement('div');
+            title.className = 'fw-bold mb-1';
+            title.textContent = `略過 ${skipped.length} 個節點：`;
+            warn.appendChild(title);
+            for (const s of skipped) {
+                const row = document.createElement('div');
+                row.textContent = `• ${s.keyword}：${s.reason}`;
+                warn.appendChild(row);
+            }
+            body.appendChild(warn);
+        }
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'btn btn-secondary';
+        cancelBtn.setAttribute('data-bs-dismiss', 'modal');
+        cancelBtn.textContent = '關閉';
+        footer.appendChild(cancelBtn);
+
+        if (rules.length > 0) {
+            const publishBtn = document.createElement('button');
+            publishBtn.type = 'button';
+            publishBtn.className = 'btn btn-success';
+            publishBtn.textContent = `確認發佈 (${rules.length} 條)`;
+            publishBtn.onclick = async () => {
+                publishBtn.disabled = true;
+                publishBtn.textContent = '發佈中...';
+                let okCount = 0;
+                for (const rule of rules) {
+                    try {
+                        const res = await api.post('/keyword/save', rule);
+                        if (res && res.success) okCount++;
+                    } catch (err) {
+                        console.error('[FlowPublish] 發佈關鍵字失敗:', rule.keyword, err);
+                    }
+                }
+                await dataLoader.reloadData('keyword');
+                bsModal.hide();
+                if (okCount === rules.length) {
+                    toast.success(`已發佈 ${okCount} 條關鍵字規則並即時生效`);
+                } else {
+                    toast.warning(`已發佈 ${okCount} / ${rules.length} 條規則，部分失敗請查看主控台`);
+                }
+            };
+            footer.appendChild(publishBtn);
+        }
+
+        bsModal.show();
+    }
+
+    /**
+     * 路線 A：顯示目前 OA 的分眾圖文選單入口（含 IP 產品分眾如 ip:vip），可一鍵放上畫布展開
+     */
+    async showSegmentedEntriesModal() {
+        showLoader('載入分眾選單規則...');
+        try {
+            const [rules, richmenus] = await Promise.all([
+                dataLoader.reloadData('segmentedRules'),
+                dataLoader.loadRichmenus(),
+            ]);
+            const entries = summarizeSegmentedEntryRules(rules, richmenus);
+            const { bsModal, body, footer } = this._createDomModal('分眾圖文選單入口總覽', 'bi-layers text-info');
+
+            if (entries.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'alert alert-info mb-0';
+                empty.textContent = '目前尚未設定分眾圖文選單規則（所有好友皆顯示預設選單）。可至主後台「分眾圖文選單」新增標籤或產品分眾（例如 ip:vip）。';
+                body.appendChild(empty);
+            } else {
+                const list = document.createElement('div');
+                list.className = 'list-group';
+                for (const entry of entries) {
+                    const row = document.createElement('div');
+                    row.className = 'list-group-item d-flex justify-content-between align-items-center gap-2';
+
+                    const info = document.createElement('div');
+                    const line1 = document.createElement('div');
+                    const priBadge = document.createElement('span');
+                    priBadge.className = 'badge bg-dark me-2';
+                    priBadge.textContent = `#${entry.priority}`;
+                    const condBadge = document.createElement('span');
+                    condBadge.className = `badge me-2 ${entry.kind === 'segment' ? 'bg-info text-dark' : 'bg-secondary'}`;
+                    condBadge.textContent = entry.kind === 'segment' ? `產品分眾 ${entry.conditionText}` : `標籤 ${entry.conditionText}`;
+                    const menuName = document.createElement('strong');
+                    menuName.textContent = `→ ${entry.richMenuName}`;
+                    line1.append(priBadge, condBadge, menuName);
+                    info.appendChild(line1);
+
+                    const addBtn = document.createElement('button');
+                    addBtn.type = 'button';
+                    addBtn.className = 'btn btn-sm btn-outline-primary flex-shrink-0';
+                    addBtn.textContent = '放到畫布';
+                    addBtn.onclick = async () => {
+                        bsModal.hide();
+                        const cx = (this.container ? this.container.scrollLeft : 0) / (this.canvasZoom || 1) + 80 + this.nodes.length * 30;
+                        const cy = (this.container ? this.container.scrollTop : 0) / (this.canvasZoom || 1) + 120 + this.nodes.length * 25;
+                        const node = this.addNode('richmenu', { x: cx, y: cy });
+                        if (node) {
+                            const details = await dataLoader.loadRichmenuDetails(entry.richMenuId);
+                            if (details) {
+                                node.data = { ...node.data, ...details, label: `[${entry.conditionText}] ${details.name}` };
+                                const existingEl = document.getElementById(`node-${node.id}`);
+                                if (existingEl) existingEl.remove();
+                                this.renderNode(node);
+                                await this.expandRichmenuButtons(node);
+                                toast.success(`已將「${details.name}」放上畫布並展開按鈕`);
+                            }
+                        }
+                    };
+
+                    row.append(info, addBtn);
+                    list.appendChild(row);
+                }
+                body.appendChild(list);
+            }
+
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'btn btn-secondary';
+            closeBtn.setAttribute('data-bs-dismiss', 'modal');
+            closeBtn.textContent = '關閉';
+            footer.appendChild(closeBtn);
+            bsModal.show();
+        } catch (err) {
+            console.error('載入分眾規則失敗:', err);
+            toast.error('無法載入分眾選單規則');
+        } finally {
+            hideLoader();
+        }
+    }
+
+    /**
+     * 路線 A：顯示目前流程的版本歷史並支援一鍵還原
+     */
+    async showVersionHistoryModal() {
+        if (!this.flowId) {
+            toast.warning('請先儲存或載入一個流程，才能檢視版本歷史');
+            return;
+        }
+        showLoader('載入版本歷史...');
+        try {
+            const res = await api.get(`/flow/versions/${encodeURIComponent(this.flowId)}`);
+            const versions = Array.isArray(res?.versions) ? res.versions : [];
+            const { bsModal, body, footer } = this._createDomModal(`版本歷史（${this.flowName || this.flowId}）`, 'bi-clock-history text-primary');
+
+            if (versions.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'alert alert-info mb-0';
+                empty.textContent = '尚無歷史版本紀錄（每次儲存會自動保留 30 天快照）。';
+                body.appendChild(empty);
+            } else {
+                const list = document.createElement('div');
+                list.className = 'list-group';
+                for (const v of versions) {
+                    const row = document.createElement('div');
+                    row.className = 'list-group-item d-flex justify-content-between align-items-center gap-2';
+
+                    const info = document.createElement('div');
+                    const timeEl = document.createElement('div');
+                    timeEl.className = 'fw-semibold';
+                    timeEl.textContent = v.updatedAt ? new Date(v.updatedAt).toLocaleString('zh-TW') : v.timestamp;
+                    const meta = document.createElement('div');
+                    meta.className = 'small text-muted';
+                    meta.textContent = `${v.name || '未命名流程'}｜${v.nodeCount || 0} 節點 / ${v.edgeCount || 0} 連線`;
+                    info.append(timeEl, meta);
+
+                    const restoreBtn = document.createElement('button');
+                    restoreBtn.type = 'button';
+                    restoreBtn.className = 'btn btn-sm btn-outline-primary flex-shrink-0';
+                    restoreBtn.textContent = '還原此版本';
+                    restoreBtn.onclick = async () => {
+                        showLoader('還原版本中...');
+                        try {
+                            const snap = await api.get(`/flow/version/${encodeURIComponent(this.flowId)}/${encodeURIComponent(v.timestamp)}`);
+                            if (!snap?.flow) throw new Error('版本資料不存在');
+                            this.flowName = snap.flow.name || this.flowName;
+                            this.nodes = snap.flow.nodes || [];
+                            this.edges = snap.flow.edges || [];
+                            this.renderAll();
+                            this.isDirty = true;
+                            bsModal.hide();
+                            toast.success('已還原版本到畫布（按「儲存」可覆寫為最新版本）');
+                        } catch (err) {
+                            toast.error('還原版本失敗：' + (err.message || err));
+                        } finally {
+                            hideLoader();
+                        }
+                    };
+
+                    row.append(info, restoreBtn);
+                    list.appendChild(row);
+                }
+                body.appendChild(list);
+            }
+
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'btn btn-secondary';
+            closeBtn.setAttribute('data-bs-dismiss', 'modal');
+            closeBtn.textContent = '關閉';
+            footer.appendChild(closeBtn);
+            bsModal.show();
+        } catch (err) {
+            console.error('載入版本歷史失敗:', err);
+            toast.error('無法載入版本歷史');
         } finally {
             hideLoader();
         }

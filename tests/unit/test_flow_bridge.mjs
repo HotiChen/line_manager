@@ -1,0 +1,177 @@
+/**
+ * Unit Tests — Flow Designer 路線 A 串接（規則發佈編譯、產品目錄辨識、分眾入口整理、bot-scoped 共享與版本還原）
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+    extractKeywordRulesFromFlow,
+    formatFlowActionLabel,
+    summarizeSegmentedEntryRules,
+} from '../../helper/flow_bridge.js';
+import { parseRichMenuCatalog } from '../../helper/richmenu_catalog.js';
+import { createMockKV } from '../helpers/mock_kv.mjs';
+import { route as flowRoute } from '../../worker_src/handler/flow.js';
+import { UserKeys } from '../../worker_src/lib/kv_schema.js';
+
+describe('helper/flow_bridge.js', () => {
+    it('extractKeywordRulesFromFlow 能將關鍵字節點＋回覆節點編譯成 /keyword/save 規則（最多 5 則）', () => {
+        const nodes = [
+            { id: 'k1', type: 'keyword', data: { keyword: '方案', addTags: ['詢問方案'], quickReplyId: 'qr_1' } },
+            { id: 't1', type: 'message_text', data: { text: '歡迎查看方案！' } },
+            { id: 'f1', type: 'message_flex', data: { flexId: 'flex_99', title: '方案卡' } },
+            { id: 'im1', type: 'message_imagemap', data: { baseUrl: 'https://example.com/map', altText: '方案圖' } },
+            { id: 'k_empty', type: 'keyword', data: { keyword: '無回覆' } },
+            { id: 'k_dup', type: 'keyword', data: { keyword: '方案' } },
+        ];
+        const edges = [
+            { source: 'k1', target: 't1' },
+            { source: 'k1', target: 'f1' },
+            { source: 'k1', target: 'im1' },
+            { source: 'k_dup', target: 't1' },
+        ];
+
+        const { rules, skipped } = extractKeywordRulesFromFlow(nodes, edges);
+        assert.equal(rules.length, 1);
+        assert.equal(rules[0].keyword, '方案');
+        assert.deepEqual(rules[0].addTags, ['詢問方案']);
+        assert.equal(rules[0].quickReplyId, 'qr_1');
+        assert.equal(rules[0].replies.length, 3);
+        assert.deepEqual(rules[0].replies[0], { type: 'text', text: '歡迎查看方案！' });
+        assert.equal(rules[0].replies[1].type, 'flex');
+        assert.equal(rules[0].replies[1].id, 'flex_99');
+        assert.equal(rules[0].replies[2].type, 'imagemap');
+        assert.equal(skipped.length, 2);
+    });
+
+    it('formatFlowActionLabel 命中 LM-4M 產品目錄時顯示 🧩 產品名稱：功能名稱', () => {
+        const catalog = parseRichMenuCatalog({
+            identity_verified: true,
+            products: [
+                {
+                    link_id: 'lnk_1',
+                    product_id: 'prd_1',
+                    product_key: 'ip',
+                    product_name: 'Image Picker',
+                    items: [
+                        {
+                            id: 'plans',
+                            kind: 'postback',
+                            label: '工作室方案',
+                            available: true,
+                            action: 'plans',
+                            line_action: { type: 'postback', data: 'px:ip:plans', label: '工作室方案' },
+                        },
+                        {
+                            id: 'my_photos',
+                            kind: 'identity',
+                            label: '我的相片',
+                            available: true,
+                            line_action: { type: 'uri', uri: 'https://liff.line.me/1661215693-0Y7057vq?p=ip', label: '我的相片' },
+                        },
+                    ],
+                    segments: [],
+                },
+            ],
+        });
+
+        assert.equal(
+            formatFlowActionLabel({ type: 'postback', data: 'px:ip:plans', label: '工作室方案' }, catalog),
+            '🧩 Image Picker：工作室方案'
+        );
+        assert.equal(
+            formatFlowActionLabel({ type: 'uri', uri: 'https://liff.line.me/1661215693-0Y7057vq?p=ip', label: '我的相片' }, catalog),
+            '🧩 Image Picker：我的相片'
+        );
+        assert.equal(
+            formatFlowActionLabel({ type: 'message', text: '營業時間' }, catalog),
+            '💬 營業時間'
+        );
+    });
+
+    it('summarizeSegmentedEntryRules 依 priority 排序並對照選單名稱', () => {
+        const summary = summarizeSegmentedEntryRules(
+            [
+                { match: { tag: 'VIP' }, priority: 3, richMenuId: 'rm_2' },
+                { match: { segment: 'ip:vip' }, priority: 1, richMenuId: 'rm_1' },
+            ],
+            [
+                { richMenuId: 'rm_1', name: 'VIP 專屬選單' },
+                { richMenuId: 'rm_2', name: '熟客選單' },
+            ]
+        );
+        assert.equal(summary.length, 2);
+        assert.deepEqual(summary[0], {
+            priority: 1,
+            kind: 'segment',
+            conditionText: 'ip:vip',
+            richMenuId: 'rm_1',
+            richMenuName: 'VIP 專屬選單',
+        });
+        assert.equal(summary[1].richMenuName, '熟客選單');
+    });
+});
+
+describe('worker_src/handler/flow.js — bot-scoped 共享與版本還原', () => {
+    it('不同成員操作同一個 botId 時可共享同一份流程，並可列出與還原版本快照', async () => {
+        const kv = createMockKV();
+        const env = { KV_LINE_STORAGE: kv };
+        const owner = 'Uowner_flow_1';
+        const member = 'Umember_flow_2';
+        const botId = 'Ubot_flow_shared';
+
+        await kv.put(UserKeys.bots(owner), JSON.stringify({ currentBotId: botId, bots: [{ botId, role: 'owner' }] }));
+        await kv.put(UserKeys.bots(member), JSON.stringify({ currentBotId: botId, bots: [{ botId, role: 'member' }] }));
+
+        // Owner 儲存流程
+        const saveRes = await flowRoute(
+            new Request('https://imhoti.tw/lm/flow/save', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    name: '客服主流程',
+                    nodes: [{ id: 'n1', type: 'keyword', data: { keyword: '你好' } }],
+                    edges: [],
+                }),
+            }),
+            env,
+            owner,
+            '/flow/save'
+        );
+        assert.equal(saveRes.status, 200);
+        const saved = await saveRes.json();
+        assert.ok(saved.flowId);
+
+        // Team member 列出流程應看得到同一份
+        const listRes = await flowRoute(
+            new Request('https://imhoti.tw/lm/flow/list', { method: 'GET' }),
+            env,
+            member,
+            '/flow/list'
+        );
+        const listData = await listRes.json();
+        assert.equal(listData.flows.length, 1);
+        assert.equal(listData.flows[0].id, saved.flowId);
+
+        // 列出版本歷史並讀取單一版本快照
+        const verRes = await flowRoute(
+            new Request(`https://imhoti.tw/lm/flow/versions/${saved.flowId}`, { method: 'GET' }),
+            env,
+            member,
+            `/flow/versions/${saved.flowId}`
+        );
+        const verData = await verRes.json();
+        assert.equal(verData.versions.length, 1);
+        const ts = verData.versions[0].timestamp;
+
+        const snapRes = await flowRoute(
+            new Request(`https://imhoti.tw/lm/flow/version/${saved.flowId}/${ts}`, { method: 'GET' }),
+            env,
+            member,
+            `/flow/version/${saved.flowId}/${ts}`
+        );
+        assert.equal(snapRes.status, 200);
+        const snapData = await snapRes.json();
+        assert.equal(snapData.flow.name, '客服主流程');
+        assert.equal(snapData.flow.nodes.length, 1);
+    });
+});
