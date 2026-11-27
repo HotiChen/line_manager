@@ -6,7 +6,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>分眾圖文選單 - LINE SaaS</title>
     <link rel="stylesheet" href="../css/ui-enhancements.css">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -233,7 +232,7 @@
                 <p>依會員標籤或產品分眾（例如 <code>ip:vip</code>）切換個人選單。多條符合時取優先級最高的一條；都不符合就回到預設選單。</p>
             </div>
             <button class="btn btn-outline" id="syncAllBtn">
-                <i class="fas fa-sync"></i> 同步所有用戶
+                <i class="bi bi-arrow-repeat"></i> 同步說明
             </button>
         </div>
 
@@ -270,7 +269,7 @@
                     <input type="number" id="priorityInput" value="1" min="1">
                 </div>
                 <button class="btn btn-primary" id="addRuleBtn">
-                    <i class="fas fa-plus"></i> 新增規則
+                    <i class="bi bi-plus-lg"></i> 新增規則
                 </button>
             </div>
         </div>
@@ -278,14 +277,14 @@
         <div class="card">
             <div class="rule-list" id="ruleList">
                 <div class="empty-state">
-                    <i class="fas fa-layer-group"></i>
+                    <i class="bi bi-layers"></i>
                     <p>尚未建立分眾規則，點擊上方按鈕開始新增。</p>
                 </div>
             </div>
 
             <div class="actions-bar">
                 <button class="btn btn-primary" id="saveRulesBtn">
-                    <i class="fas fa-save"></i> 儲存所有規則
+                    <i class="bi bi-save"></i> 儲存所有規則
                 </button>
             </div>
         </div>

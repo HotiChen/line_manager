@@ -4,6 +4,7 @@
 import { api, ApiClient } from '../helper/api.client.js';
 import { toast } from '../helper/toast.js';
 import { setInnerHTML } from '../helper/security.js';
+import { confirmDanger } from '../helper/modal.helper.js';
 import { parseRichMenuCatalog, listCatalogSegments } from '../helper/richmenu_catalog.js';
 
 let currentRules = [];
@@ -266,7 +267,7 @@ function renderRuleList() {
     if (currentRules.length === 0) {
         container.innerHTML = `
             <div class="empty-state">
-                <i class="fas fa-layer-group"></i>
+                <i class="bi bi-layers"></i>
                 <p>尚未建立分眾規則，點擊上方按鈕開始新增。</p>
             </div>
         `; // safe: static empty state, no user input
@@ -321,8 +322,10 @@ function renderRuleList() {
         const actionsDiv = document.createElement('div');
         actionsDiv.className = 'rule-actions';
         const delBtn = document.createElement('button');
+        delBtn.type = 'button';
         delBtn.className = 'delete-btn';
-        delBtn.innerHTML = '<i class="fas fa-trash-alt"></i>'; // safe: static icon only
+        delBtn.title = '移除規則';
+        delBtn.innerHTML = '<i class="bi bi-trash"></i>'; // safe: static icon only
         delBtn.onclick = () => window.deleteRule(index);
         actionsDiv.appendChild(delBtn);
         item.appendChild(actionsDiv);
@@ -334,8 +337,9 @@ function renderRuleList() {
 /**
  * 刪除規則 (全域函數給 HTML 調用)
  */
-window.deleteRule = (index) => {
-    if (confirm('確定要移除此規則嗎？')) {
+window.deleteRule = async (index) => {
+    const confirmed = await confirmDanger('確定要移除此規則嗎？（記得按「儲存所有規則」才會生效）', '移除規則');
+    if (confirmed) {
         currentRules.splice(index, 1);
         renderRuleList();
     }

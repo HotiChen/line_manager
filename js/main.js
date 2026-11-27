@@ -12,10 +12,34 @@ setupGlobalErrorHandlers();
 
 
 
+const APP_VERSION = '20261126-1';
 let currentPageName = 'dashboard';
 
 // BUG-002: AbortController 追蹤 bot selector 的 change listener，重新初始化時先取消舊的
 let botSelectAbortController = null;
+
+function resolveHashPage() {
+  const raw = window.location.hash.replace(/^#/, '').trim();
+  if (!raw || !/^[a-z0-9_]+$/i.test(raw)) return null;
+  const matched = document.querySelector(`.nav-link[data-page="${raw}"]`);
+  return matched ? raw : null;
+}
+
+function syncNavigationUI(pageName) {
+  let activeTitle = '';
+  document.querySelectorAll('.nav-link[data-page]').forEach((link) => {
+    const isCurrent = link.dataset.page === pageName;
+    link.classList.toggle('active', isCurrent);
+    if (isCurrent) {
+      link.setAttribute('aria-current', 'page');
+      activeTitle = link.textContent.trim();
+    } else {
+      link.removeAttribute('aria-current');
+    }
+  });
+  const mobileTitle = document.getElementById('mobile-topbar-page-title');
+  if (mobileTitle) mobileTitle.textContent = activeTitle;
+}
 
 /**
  * loadPage
@@ -28,14 +52,18 @@ let botSelectAbortController = null;
  * Post-conditions:
  * - 更新 #main 內容，隱藏 Loading，並執行初始化。
  */
-async function loadPage(pageName, pageData = {}) {
+async function loadPage(pageName, pageData = {}, options = {}) {
   currentPageName = pageName;
+  syncNavigationUI(pageName);
+  if (options.updateHash !== false && window.location.hash !== `#${pageName}`) {
+    window.history.replaceState(null, '', `#${pageName}`);
+  }
   const content = document.getElementById("main");
   if (!content) return;
 
   try {
     LoadingManager.show('page-load', `載入中...`);
-    const res = await fetch(`./pages/${pageName}.html?cb=${Date.now()}`);
+    const res = await fetch(`./pages/${pageName}.html?v=${APP_VERSION}`);
     if (!res.ok) throw new Error(`頁面載入失敗 (${res.status}): ${pageName}`);
     setInnerHTML(content, await res.text());
 
@@ -180,12 +208,29 @@ window.addEventListener("DOMContentLoaded", () => {
 
   LoadingManager.show('app-init', '初始化中...');
 
+  const initialHashPage = resolveHashPage();
+  if (initialHashPage) {
+    currentPageName = initialHashPage;
+  }
+
   document.querySelectorAll(".nav-link[data-page]").forEach(link => {
     link.addEventListener("click", (e) => {
       e.preventDefault();
       const page = e.currentTarget.dataset.page;
-      if (page) loadPage(page, { userId: getUserId() });
+      if (page) {
+        if (window.location.hash !== `#${page}`) {
+          window.history.pushState(null, '', `#${page}`);
+        }
+        loadPage(page, { userId: getUserId() }, { updateHash: false });
+      }
     });
+  });
+
+  window.addEventListener('hashchange', () => {
+    const targetPage = resolveHashPage();
+    if (targetPage && targetPage !== currentPageName) {
+      loadPage(targetPage, { userId: getUserId() }, { updateHash: false });
+    }
   });
 
   const startApp = async (userId, profileData) => {

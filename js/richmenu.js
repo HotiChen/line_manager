@@ -6,6 +6,8 @@ import { processImageFor } from './image.helper.js';
 import { getUserId, setUserId, apiBase } from "../helper/state.js";
 import { api, ApiClient } from "../helper/api.client.js";
 import { parseRichMenuCatalog, formatRichMenuAreaDisplay } from "../helper/richmenu_catalog.js";
+import { RICHMENU_LAYOUT_PRESETS, generatePresetAreas } from "../helper/richmenu_presets.js";
+import { confirmWarning } from "../helper/modal.helper.js";
 import {
   detectBuilder,
   getSupportedMsgTypes,
@@ -1319,6 +1321,12 @@ async function fetchRichMenuList() {
       { method: 'GET', endpoint: '/richmenu/default' }
     ]);
 
+    allRichmenus.forEach((rm) => {
+      if (rm && typeof rm.imageUrl === 'string' && rm.imageUrl.startsWith('blob:')) {
+        try { URL.revokeObjectURL(rm.imageUrl); } catch { /* ignore */ }
+      }
+    });
+
     allRichmenus = (!listRes.error && listRes.richmenus) ? listRes.richmenus : [];
     defaultRichmenuId = (!defaultRes.error && defaultRes.richMenuId) ? defaultRes.richMenuId : null;
 
@@ -1705,6 +1713,41 @@ function filterRichmenuList(searchTerm) {
 
 let isInitialized = false; // 防止重複初始化
 
+function setupLayoutPresetBar() {
+  const bar = document.getElementById('richmenu-preset-bar');
+  if (!bar) return;
+
+  for (const preset of RICHMENU_LAYOUT_PRESETS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm btn-outline-secondary';
+    btn.title = preset.description;
+    btn.textContent = preset.label;
+    btn.addEventListener('click', async () => {
+      if (!currentRichmenu) {
+        toast.warning('請先從左側選擇或新增一個 Richmenu');
+        return;
+      }
+      const existing = JSON.parse(sessionStorage.getItem('currentAreas') || '[]');
+      if (existing.length > 0) {
+        const ok = await confirmWarning(
+          `確定要套用「${preset.label}」嗎？目前的 ${existing.length} 個區塊將被取代。`,
+          '套用版型'
+        );
+        if (!ok) return;
+      }
+      const width = img.naturalWidth || (Array.isArray(imgDiamenions) && imgDiamenions[0]) || 2500;
+      const height = img.naturalHeight || (Array.isArray(imgDiamenions) && imgDiamenions[1]) || 1686;
+      const generated = generatePresetAreas(preset.id, width, height);
+      sessionStorage.setItem('currentAreas', JSON.stringify(generated));
+      redrawCanvasWithAreas(generated);
+      updateAreasTable();
+      toast.success(`已套用「${preset.label}」（${generated.length} 格），點各列 ✏️ 即可設定動作或產品功能`);
+    });
+    bar.appendChild(btn);
+  }
+}
+
 export async function pageInit(pageData) {
 
   if (isInitialized) {
@@ -1716,6 +1759,8 @@ export async function pageInit(pageData) {
 
   setUserId(pageData.userId);
   const userId = getUserId();
+
+  setupLayoutPresetBar();
 
   // Directly fetch the rich menu list as the project is now set globally.
   loadRichMenuCatalog().then(() => updateAreasTable());

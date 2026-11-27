@@ -28,11 +28,9 @@ export async function pageInit(pageData) {
 
     updateWelcomeMessage();
 
-    // 平行處理統計與圖表資料加載
-    await Promise.all([
-        loadStatistics(),
-        renderDashboardCharts()
-    ]);
+    // 一次平行取得所有主控台資料，避免對 /member/* 與 /keyword/list 重複請求
+    const { members, keywords } = await loadStatistics();
+    await renderDashboardCharts(members, keywords);
 }
 
 /**
@@ -68,7 +66,7 @@ function updateWelcomeMessage() {
  * 
  * Post-conditions:
  * - 利用 api.parallel 統一取得並解決多個端點的 Request
- * - 成功取得後更新 UI 上的統計數量與明細
+ * - 成功取得後更新 UI 上的統計數量與明細，並回傳已載入的 members / keywords 供圖表複用
  */
 async function loadStatistics() {
     try {
@@ -77,7 +75,7 @@ async function loadStatistics() {
             { method: 'GET', endpoint: '/flex/list' },
             { method: 'GET', endpoint: '/imagemap/list' },
             { method: 'GET', endpoint: '/keyword/list' },
-            { method: 'GET', endpoint: '/member/list' },
+            { method: 'GET', endpoint: '/member/list-full' },
             { method: 'GET', endpoint: '/stats/messages' }
         ]);
 
@@ -90,26 +88,35 @@ async function loadStatistics() {
             return 0;
         };
 
+        const members = (!memberRes?.error && Array.isArray(memberRes?.data)) ? memberRes.data : [];
+        const keywords = (!keywordRes?.error && Array.isArray(keywordRes?.data)) ? keywordRes.data : [];
+
         updateStatCard('stat-richmenu', getCount(richmenuRes, 'richmenus'));
         updateStatCard('stat-flex', getCount(flexRes, 'flexs'));
         updateStatCard('stat-imagemap', getCount(imagemapRes, 'imagemaps'));
-        updateStatCard('stat-keyword', getCount(keywordRes, 'data'));
-        updateStatCard('stat-member', getCount(memberRes, 'data'));
+        updateStatCard('stat-keyword', keywords.length);
+        updateStatCard('stat-member', members.length);
 
-        const msgData = (messageRes.success && messageRes.data) ? (messageRes.data.stats || messageRes.data || {}) : {};
+        const msgData = (!messageRes?.error && messageRes?.success)
+            ? (messageRes.stats || messageRes.data?.stats || messageRes.data || {})
+            : {};
         const msgTotal = msgData.total || 0;
         updateStatCard('stat-message', msgTotal);
 
-        if (msgTotal > 0) {
-            const detailElem = document.getElementById('stat-message-detail');
-            if (detailElem) {
+        const detailElem = document.getElementById('stat-message-detail');
+        if (detailElem) {
+            if (msgTotal > 0) {
                 const paid = (msgData.push || 0) + (msgData.broadcast || 0);
                 detailElem.textContent = `(回覆: ${msgData.reply || 0}, 計費: ${paid})`;
+            } else {
+                detailElem.textContent = '';
             }
         }
+        return { members, keywords };
     } catch (error) {
         console.error('[dashboard] 載入統計數據失敗:', error);
         toast.error('載入統計數據失敗');
+        return { members: [], keywords: [] };
     }
 }
 
@@ -134,20 +141,12 @@ function updateStatCard(elementId, count) {
 
 /**
  * renderDashboardCharts
- * 獲取圖表所需的底層資料並觸發渲染函數
+ * 使用已載入的會員與關鍵字資料渲染主控台圖表
  */
-async function renderDashboardCharts() {
+async function renderDashboardCharts(members = [], keywords = []) {
     try {
-        const [memberRes, keywordRes] = await api.parallel([
-            { method: 'GET', endpoint: '/member/list-full' },
-            { method: 'GET', endpoint: '/keyword/list' }
-        ]);
-
-        const members = memberRes.success ? memberRes.data.data : [];
-        const keywords = keywordRes.success ? keywordRes.data.data : [];
-
-        renderMemberGrowthChart(members || []);
-        await renderKeywordUsageChart(keywords || []);
+        renderMemberGrowthChart(members);
+        await renderKeywordUsageChart(keywords);
     } catch (error) {
         console.error('[dashboard] 渲染圖表失敗:', error);
     }
@@ -160,6 +159,7 @@ async function renderDashboardCharts() {
 function renderMemberGrowthChart(members) {
     const ctx = document.getElementById('member-growth-chart');
     if (!ctx || typeof Chart === 'undefined') return;
+    Chart.getChart(ctx)?.destroy();
 
     // 計算近 7 日日期
     const dates = Array.from({ length: 7 }, (_, i) => {
@@ -215,6 +215,7 @@ function renderMemberGrowthChart(members) {
 async function renderKeywordUsageChart(keywords) {
     const ctx = document.getElementById('keyword-usage-chart');
     if (!ctx || typeof Chart === 'undefined' || !keywords.length) return;
+    Chart.getChart(ctx)?.destroy();
 
     // 取得前 10 個關鍵字進行統計查詢 (利用 api.parallel 一次打出多個 req)
     const topKeywords = keywords.slice(0, 10);
@@ -228,7 +229,7 @@ async function renderKeywordUsageChart(keywords) {
 
     const stats = results.map((res, index) => ({
         keyword: topKeywords[index].keyword,
-        total: res.success ? res.data?.stats?.total || 0 : 0
+        total: (!res?.error && res?.success) ? (res.stats?.total || res.data?.stats?.total || 0) : 0
     }));
 
     const sortedStats = stats.sort((a, b) => b.total - a.total).slice(0, 5);

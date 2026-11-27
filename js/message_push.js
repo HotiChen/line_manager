@@ -33,18 +33,29 @@ export async function pageInit(pageData) {
     await loadInitialData();
 }
 
+let messagePushAbortController = null;
+
 /**
  * 設置 UI 事件
  */
 function setupUI() {
-    // 篩選功能：關鍵字搜尋
+    if (messagePushAbortController) messagePushAbortController.abort();
+    messagePushAbortController = new AbortController();
+    const { signal } = messagePushAbortController;
+
+    // 篩選功能：關鍵字搜尋（150ms 防抖，避免大量會員時逐字重繪卡頓）
     const searchInput = document.getElementById('member-search');
     if (searchInput) {
-        searchInput.addEventListener('input', () => renderMemberList());
+        let searchTimer = null;
+        searchInput.addEventListener('input', () => {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(() => renderMemberList(), 150);
+        }, { signal });
     }
 
-    // 監聽所有篩選器 Checkbox
+    // 監聽所有篩選器 Checkbox（綁 signal 防止切頁累積監聽）
     document.addEventListener('change', (e) => {
+        if (!document.getElementById('member-list-container')) return;
         if (e.target.classList.contains('gender-checkbox') ||
             e.target.classList.contains('age-checkbox') ||
             e.target.classList.contains('location-checkbox') ||
@@ -53,13 +64,13 @@ function setupUI() {
             renderMemberList();
             updateFilterButtonText();
         }
-    });
+    }, { signal });
 
     // 防止點擊下拉選單內容時自動關閉
     document.querySelectorAll('.dropdown-menu').forEach(menu => {
         menu.addEventListener('click', (e) => {
             e.stopPropagation();
-        });
+        }, { signal });
     });
 
     // 處理下拉選單內的「全選」與「清除」按鈕
@@ -75,7 +86,7 @@ function setupUI() {
 
             renderMemberList();
             updateFilterButtonText();
-        });
+        }, { signal });
     });
 
     // 全域篩選器「全選所有」與「全部清除」
@@ -88,7 +99,7 @@ function setupUI() {
             allFilterCbs.forEach(cb => cb.checked = true);
             renderMemberList();
             updateFilterButtonText();
-        });
+        }, { signal });
     }
 
     if (globalClearAll) {
@@ -97,7 +108,7 @@ function setupUI() {
             allFilterCbs.forEach(cb => cb.checked = false);
             renderMemberList();
             updateFilterButtonText();
-        });
+        }, { signal });
     }
 
     // 全選顯示的會員
@@ -114,19 +125,19 @@ function setupUI() {
                 }
             });
             updateSelectedCount();
-        });
+        }, { signal });
     }
 
     // 加入訊息按鈕
     const addBtn = document.getElementById('btn-add-push-message');
     if (addBtn) {
-        addBtn.addEventListener('click', handleAddMessage);
+        addBtn.addEventListener('click', handleAddMessage, { signal });
     }
 
     // 發送按鈕
     const sendBtn = document.getElementById('btn-send-message');
     if (sendBtn) {
-        sendBtn.addEventListener('click', startSendingProcess);
+        sendBtn.addEventListener('click', startSendingProcess, { signal });
     }
 
     // 重設按鈕 (全區域清除)
@@ -139,7 +150,7 @@ function setupUI() {
             const checkboxes = document.querySelectorAll('.member-item-checkbox');
             checkboxes.forEach(cb => cb.checked = false);
             updateSelectedCount();
-        });
+        }, { signal });
     }
 }
 
@@ -163,24 +174,22 @@ async function loadInitialData() {
     try {
         LoadingManager.show('msg-push-init', '載入會員與標籤...');
 
-        // 載入會員詳細資料
-        const memberResult = await api.get('/member/list-full');
-        if (memberResult.success) {
+        // 平行載入會員、標籤、Flex 與 Imagemap，減少初始等待時間
+        const [memberResult, tagsResult, flexResult, imagemapResult] = await Promise.all([
+            api.get('/member/list-full').catch(() => ({})),
+            getTagList(currentUserId).catch(() => []),
+            api.get('/flex/list').catch(() => ({})),
+            api.get('/imagemap/list').catch(() => ({})),
+        ]);
+
+        if (memberResult?.success) {
             allMembers = memberResult.data || [];
         }
-
-        // 載入標籤
-        allTags = await getTagList(currentUserId);
-
-        // 載入 Flex Messages (用於後續尋找 altText 等資料)
-        const flexResult = await api.get('/flex/list');
-        if (flexResult.success || flexResult.flexs) {
+        allTags = Array.isArray(tagsResult) ? tagsResult : [];
+        if (flexResult?.success || flexResult?.flexs) {
             allFlexs = flexResult.flexs || flexResult.data || [];
         }
-
-        // 載入 Imagemaps
-        const imagemapResult = await api.get('/imagemap/list');
-        if (imagemapResult.success || imagemapResult.imagemaps) {
+        if (imagemapResult?.success || imagemapResult?.imagemaps) {
             allImagemaps = imagemapResult.imagemaps || imagemapResult.data || [];
         }
 
