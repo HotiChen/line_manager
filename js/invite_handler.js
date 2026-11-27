@@ -3,9 +3,9 @@ import { getAuthHeaders } from "../helper/state.js";
 import { setInnerHTML } from "../helper/security.js";
 import { toast } from "../helper/toast.js";
 
-// Debug mode 偵測
+// Debug mode 偵測（僅限本機開發，正式環境絕不允許 ?debug=true 繞過 LIFF）
 const urlParams = new URLSearchParams(window.location.search);
-const isDebugMode = urlParams.get('debug') === 'true' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+const isDebugMode = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
 
 // API Base URL - 統一使用 config 中的設定
 const API_BASE = apiBase;
@@ -122,14 +122,20 @@ function showConfirmation() {
         if (inviteData.bots.length === 1) {
             botIdEl.textContent = inviteData.bots[0].name;
         } else {
-            // 建立列表
-            const listHtml = inviteData.bots.map(b => `
-                <div class="d-flex align-items-center mb-1">
-                    <i class="bi bi-robot me-2 text-secondary"></i>
-                    <span>${b.name}</span>
-                </div>
-            `).join('');
-            setInnerHTML(botIdEl, `<div class="mt-2 ps-1">${listHtml}</div>`);
+            // 建立列表（純 DOM API，避免未載入 DOMPurify 時跳脫顯示原始標籤）
+            const listWrap = document.createElement('div');
+            listWrap.className = 'mt-2 ps-1';
+            inviteData.bots.forEach((b) => {
+                const row = document.createElement('div');
+                row.className = 'd-flex align-items-center mb-1';
+                const icon = document.createElement('i');
+                icon.className = 'bi bi-robot me-2 text-secondary';
+                const nameSpan = document.createElement('span');
+                nameSpan.textContent = b.name || '';
+                row.append(icon, nameSpan);
+                listWrap.appendChild(row);
+            });
+            botIdEl.replaceChildren(listWrap);
         }
     } else {
         // 相容舊版

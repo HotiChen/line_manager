@@ -11,7 +11,8 @@
  * @param {string} userId - The owner (user) ID
  * @param {string} type - Message type ('reply', 'push', 'broadcast')
  */
-export async function incrementMessageCount(store, type = 'reply') {
+export async function incrementMessageCount(store, type = 'reply', count = 1) {
+    const delta = Number.isInteger(count) && count > 0 ? count : 1;
     const now = new Date();
     const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
@@ -24,11 +25,11 @@ export async function incrementMessageCount(store, type = 'reply') {
         if (!stats.broadcast) stats.broadcast = 0;
 
         // Update total
-        stats.total = (stats.total || 0) + 1;
+        stats.total = (stats.total || 0) + delta;
 
         // Update category
         if (type === 'reply' || type === 'push' || type === 'broadcast') {
-            stats[type] = (stats[type] || 0) + 1;
+            stats[type] = (stats[type] || 0) + delta;
         }
 
         // Update monthly
@@ -43,9 +44,9 @@ export async function incrementMessageCount(store, type = 'reply') {
             stats.monthly[currentMonth] = { total: monthlyStats, reply: monthlyStats, push: 0, broadcast: 0 };
         }
 
-        stats.monthly[currentMonth].total = (stats.monthly[currentMonth].total || 0) + 1;
+        stats.monthly[currentMonth].total = (stats.monthly[currentMonth].total || 0) + delta;
         if (type === 'reply' || type === 'push' || type === 'broadcast') {
-            stats.monthly[currentMonth][type] = (stats.monthly[currentMonth][type] || 0) + 1;
+            stats.monthly[currentMonth][type] = (stats.monthly[currentMonth][type] || 0) + delta;
         }
 
         await store.put('messageStats', stats);
