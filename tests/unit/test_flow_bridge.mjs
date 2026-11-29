@@ -175,3 +175,27 @@ describe('worker_src/handler/flow.js — bot-scoped 共享與版本還原', () =
         assert.equal(snapData.flow.nodes.length, 1);
     });
 });
+
+describe('helper/flow_bridge.js — postbackDisplayName（流程圖上 postback 節點的中文名稱）', () => {
+    it('對得到產品目錄 → 目錄名稱；lm:reply → 回覆：key；有自訂 label → label；都沒有 → 原始 data', async () => {
+        const { postbackDisplayName } = await import('../../helper/flow_bridge.js');
+        const catalog = parseRichMenuCatalog({
+            identity_verified: true,
+            products: [{
+                link_id: 'lnk_1', product_id: 'prd_1', product_key: 'ip', product_name: 'Image Picker',
+                items: [
+                    { id: 'plans', kind: 'postback', label: '工作室方案', available: true, action: 'plans', line_action: { type: 'postback', data: 'px:ip:plans', label: '工作室方案' } },
+                    { id: 'status', kind: 'postback', label: '查詢進度', available: true, action: 'status', line_action: { type: 'postback', data: 'px:ip:status', label: '查詢進度' } },
+                ],
+                segments: [],
+            }],
+        });
+        // label 被填成 data 本身（Tim 的實際情況）
+        assert.equal(postbackDisplayName({ type: 'postback', data: 'px:ip:plans', label: 'px:ip:plans' }, catalog), '工作室方案');
+        assert.equal(postbackDisplayName({ type: 'postback', data: 'px:ip:status' }, catalog), '查詢進度');
+        assert.equal(postbackDisplayName({ type: 'postback', data: 'lm:reply?key=hours', label: 'lm:reply?key=hours' }, catalog), '回覆：hours');
+        assert.equal(postbackDisplayName({ type: 'postback', data: 'tag=VIP', label: '加入 VIP' }, catalog), '加入 VIP');
+        assert.equal(postbackDisplayName({ type: 'postback', data: 'px:ip:other', label: 'px:ip:other' }, catalog), 'px:ip:other');
+        assert.equal(postbackDisplayName({ type: 'postback', data: 'px:ip:plans' }, null), 'px:ip:plans');
+    });
+});

@@ -174,3 +174,30 @@ export function summarizeSegmentedEntryRules(rules = [], richmenus = []) {
     .sort((a, b) => (a.priority - b.priority) || (a.index - b.index))
     .map(({ index: _i, ...rest }) => rest);
 }
+
+/**
+ * 流程圖上 postback 節點要顯示的名稱（給人看的中文，不是技術代碼）。
+ *
+ * 順序：產品目錄的名稱（px:ip:plans → 工作室方案）→ lm:reply?key=X → 「回覆：X」
+ * → 有意義的自訂 label（不等於 data 本身）→ 原始 data。
+ *
+ * @param {object|null|undefined} action LINE postback action
+ * @param {object|null|undefined} productCatalog parseRichMenuCatalog 回傳的正規化目錄
+ * @returns {string}
+ */
+export function postbackDisplayName(action, productCatalog = null) {
+  if (!action || typeof action !== 'object') return 'Postback';
+  const data = typeof action.data === 'string' ? action.data : '';
+  const label = typeof action.label === 'string' ? action.label.trim() : '';
+
+  if (productCatalog && data) {
+    const matched = matchActionToCatalogItem({ type: 'postback', data }, productCatalog);
+    if (matched) return matched.label;
+  }
+  const reply = /^lm:reply\?key=(.+)$/.exec(data);
+  if (reply && (!label || label === data)) {
+    try { return `回覆：${decodeURIComponent(reply[1])}`; } catch { return `回覆：${reply[1]}`; }
+  }
+  if (label && label !== data) return label;
+  return data || label || 'Postback';
+}

@@ -9,7 +9,7 @@ import { dataLoader } from './flow_designer_data_loader.js';
 import FlowNodeAdapter from './flow_node_adapter.js';
 import { ApiClient as api } from '../helper/api.client.js';
 import { setInnerHTML } from '../helper/security.js';
-import { extractKeywordRulesFromFlow, summarizeSegmentedEntryRules } from '../helper/flow_bridge.js';
+import { extractKeywordRulesFromFlow, summarizeSegmentedEntryRules, postbackDisplayName } from '../helper/flow_bridge.js';
 
 function escapeHtml(str) {
     if (typeof str !== 'string') return str;
@@ -3419,7 +3419,7 @@ export class FlowDesigner {
                             newNode = this.addNode(NodeTypes.POSTBACK, position, true); // silent mode
                             if (newNode && newNode.data) {
                                 newNode.data.data = action.data || '';
-                                newNode.data.label = `🔘 ${i + 1} - ${action.label || button.label || 'Postback'}`;
+                                newNode.data.label = `🔘 ${i + 1} - ${postbackDisplayName(action, dataLoader.cache.productCatalog)}`;
                                 newNode.data.displayText = action.displayText || '';
                                 // 重新渲染
                                 const element = document.getElementById(newNode.id);
@@ -3608,7 +3608,7 @@ export class FlowDesigner {
                         newNode = this.addNode(NodeTypes.POSTBACK, position, true);
                         if (newNode) {
                             newNode.data.data = action.data || '';
-                            newNode.data.label = `🔘 ${i + 1} - ${action.label || button.label || 'Postback'}`;
+                            newNode.data.label = `🔘 ${i + 1} - ${postbackDisplayName(action, dataLoader.cache.productCatalog)}`;
                             const el = document.getElementById(newNode.id);
                             if (el) { el.remove(); this.renderNode(newNode); }
                         }
@@ -3713,7 +3713,7 @@ export class FlowDesigner {
                         newNode = this.addNode(NodeTypes.POSTBACK, position, true);
                         if (newNode) {
                             newNode.data.data = action.data || '';
-                            newNode.data.label = `🗺️ ${i + 1} - Postback`;
+                            newNode.data.label = `🗺️ ${i + 1} - ${postbackDisplayName(action, dataLoader.cache.productCatalog)}`;
                             const el = document.getElementById(newNode.id);
                             if (el) { el.remove(); this.renderNode(newNode); }
                         }
@@ -4904,7 +4904,24 @@ export class FlowDesigner {
     /**
      * 重新渲染所有節點
      */
+    /**
+     * 舊流程裡由原始 postback data 產生的名稱（例如「1 - px:ip:plans」）換成中文名稱。
+     * 只改「名稱就是 data 本身」的節點，使用者自己改過的名稱不動。
+     */
+    relabelPostbackNodes() {
+        const catalog = dataLoader.cache.productCatalog;
+        for (const n of this.nodes) {
+            if (n.type !== NodeTypes.POSTBACK || !n.data || typeof n.data.data !== 'string' || !n.data.data) continue;
+            const label = typeof n.data.label === 'string' ? n.data.label : '';
+            const m = /^(.*?\d+ - )(.*)$/.exec(label);
+            if (!m || m[2] !== n.data.data) continue;
+            const name = postbackDisplayName({ type: 'postback', data: n.data.data }, catalog);
+            if (name && name !== n.data.data) n.data.label = `${m[1]}${name}`;
+        }
+    }
+
     renderAll() {
+        this.relabelPostbackNodes();
         // 清空畫布內容
         if (this.canvasContent) {
             this.canvasContent.remove();
