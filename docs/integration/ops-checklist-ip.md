@@ -1,6 +1,8 @@
 # LM ↔ IP（Image Picker）整合操作表
 
-最後更新：2026-11-29。每次動到整合就更新這張表；換 session 先讀它。
+最後更新：2026-11-29（晚，交接）。每次動到整合就更新這張表；換 session 先讀它。
+
+**下一個 session 從「交接（2026-11-29 晚）」那一段開始。**
 兩邊的分工原則見 `adr-001-lm-product-boundary.md`；LM 這側的設計見 `lm-4-plan.md`。
 
 ## 基本資料（非機密）
@@ -58,6 +60,43 @@
 | 3 | push `review/l2-security` 或把報告併進 `main` | IP | 報告目前只在本機 |
 | 4 | L3 分眾（IP → LM `PUT /contacts/{ref}/segment`）實測，再決定要不要設 `ip:<segment>` 的 Rich Menu 規則 | 兩邊 | 目前沒有設定任何分眾規則 |
 | 5 | **加入第二位攝影師之前必修**：審查發現 4，`LINE_IDENTITY_TRIES` 的候選迴圈會用 A 的連結金鑰去兌換可能屬於 B 的碼 | IP | 程式自己已寫明這件事；單一攝影師的 pilot 不受影響 |
+
+## 交接（2026-11-29 晚）
+
+### 這次做完的（都在 LM `main`，Tim 已手動部署到 `8d7ce4a`；之後只多了文件）
+| commit | 內容 |
+|---|---|
+| `dc55f4c` | Flow Designer：postback 節點顯示中文（`px:ip:plans` → 工作室方案） |
+| `de0b230` | URI 節點顯示名稱（我的相片／`LIFF：…`／網域）；拖連線終點改接到別的節點 |
+| `e100e67` | 「寫回 Rich Menu」「重設回目前設定」；後端新增 `lm:flex?id=<Flex ID 後段>`；**選單換 ID 時分眾規則跟著改指新 ID**（修 VIP 默默掉回預設選單） |
+| `75d4927` | 縮圖載入後節點變高，線停在舊位置 |
+| `1c0d594` | 選單 A ⇄ B 互相切換被當成循環而少畫線（舊流程要按「重設回目前設定」才補線，Tim 已確認） |
+| `8d7ce4a` | 在編輯器改過選單（換新 ID）後重設沒反應 → 用原 ID／別名／唯一名稱找回；「到編輯器修改」按鈕；側欄「已在別處改過」提示；改過時擋寫回（Tim 已確認重設後出現新按鈕） |
+| `b32f2ba` | `ISSUES.md` FEAT-011（等 IP 回覆時的「…」動畫），只寫工單 |
+
+### 下一步（Tim 定的順序；實測發現的問題優先於新功能）
+1. **A1 修 GitHub 自動部署**（見上表「還沒做」#0）。Tim 在 Cloudflare 建新 token、更新 GitHub secret；session 只能幫忙看 Actions log。
+2. **A2～A6 實測今天的功能**（Tim 用手機）：
+   - A2：Rich Menu 編輯器把「工作室方案」「查詢進度」兩格改選「產品功能（已連結產品）」再同步（label 變中文）。
+   - A3：到沒設過分眾規則的 OA 刪掉殘留的 `ip:vip` 規則（上表 #0a-1）。
+   - A4：VIP 分眾實測（Tim 自己的帳號；與 IP 的 L3 一起）。
+   - A5：未綁定客人的「我的相片」畫面（上表 #1）。
+   - A6：Flow Designer 寫回 → 手機按那格出 Flex（`lm:flex`）；寫回後分眾頁的規則要指新選單；「到編輯器修改」打開時要自動選好選單（用編輯器既有的 `?edit=`，沒在真頁面測過）。
+   - 另：群組「菜單」（Imagemap＋Quick Reply＋關鍵字設「完全符合」）在群組實測，Imagemap 圖有沒有出來。
+3. **B1 IP 的三個應修**（上表 #2）：在 IP repo 的 session 做；先確認 IP `main` 現況是否已修。
+4. **FEAT-011**（`ISSUES.md`）：設計已寫好，中風險（Bridge 轉發路徑），照守則先寫測試。
+
+### Flow Designer 已知小尾巴（未排程）
+- 節點用 `+` `-` 縮放後線可能對不準（`transform: scale`，`edgeEndpoints` 用 `offsetWidth/Height` 沒乘縮放）。
+- 觸控（手機／平板）不能拖線改接；改接只支援滑鼠。
+- 延遲／條件判斷／標籤操作／結束節點只是示意（LM 沒有流程執行引擎，只有「關鍵字 → 回覆」會發佈），面板沒標「僅示意」。
+- 寫回時選單有多個別名，只會改指第一個（畫面會提醒）。
+- 刪除互相切換的選單節點會連另一個選單整串一起刪（確認視窗有顯示數量）。
+- Imagemap 圖片網址可能要 `/1040` 尾碼，沒查。
+- 群組功能：加入群組打招呼（`join`／`memberJoined` 事件沒處理）、關鍵字只在一對一回，都還沒做；Tim 沒要求，先記著。
+
+### 本機驗證方式（給下一個 session）
+Flow Designer 沒有瀏覽器測試套件。這次用 Playwright 開 `pages/flow_designer_full.html`，CDN 函式庫換成 npm 套件、API 用正式回應形狀模擬（腳本在 session scratchpad，不在 repo）。單元測試：`npm test`（2165 pass）、`npx eslint worker_src tests --quiet`。
 
 ## 待你決定／已知小事
 
