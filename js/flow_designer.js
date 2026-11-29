@@ -1663,15 +1663,14 @@ export class FlowDesigner {
             return;
         }
 
-        this.pushHistory();
-
-        // 檢查是否會形成循環
-        if (this.wouldCreateCycle(sourceId, targetId)) {
+        // 檢查是否會形成循環（選單之間互相切換是正常的來回，不算）
+        if (!this.isMenuNavigationEdge(sourceId, targetId) && this.wouldCreateCycle(sourceId, targetId)) {
             console.warn(`[createEdge] 會形成循環`);
             toast.error('無法創建循環連線');
             return;
         }
 
+        this.pushHistory();
         const edgeId = `edge_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
         const edge = {
             id: edgeId,
@@ -1922,7 +1921,7 @@ export class FlowDesigner {
             toast.warning('該連線已存在');
             return false;
         }
-        if (this.wouldCreateCycle(edge.source, newTargetId)) {
+        if (!this.isMenuNavigationEdge(edge.source, newTargetId) && this.wouldCreateCycle(edge.source, newTargetId)) {
             toast.error('無法創建循環連線');
             return false;
         }
@@ -2462,6 +2461,16 @@ export class FlowDesigner {
     /**
      * 檢查是否會形成循環
      */
+    /**
+     * Rich Menu 的按鈕線、以及「切換選單 → 目標選單」的線：選單 A ⇄ B 互相切換本來就是一個圈，不擋。
+     * （畫布不會照連線自動執行，發佈關鍵字也只看關鍵字直接連到的回覆，有圈不會跑不完。）
+     */
+    isMenuNavigationEdge(sourceId, targetId) {
+        const src = this.nodes.find(n => n.id === sourceId);
+        const tgt = this.nodes.find(n => n.id === targetId);
+        return (src && src.type === NodeTypes.RICHMENU) || (tgt && tgt.type === NodeTypes.RICHMENU);
+    }
+
     wouldCreateCycle(sourceId, targetId) {
         // 簡單的循環檢測：檢查從 target 是否能到達 source
         const visited = new Set();
