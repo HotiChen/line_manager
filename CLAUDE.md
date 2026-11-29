@@ -51,6 +51,7 @@ npm run deploy:check && npm run deploy
 
 ## 已知狀態與陷阱
 
+- 人多時才會出問題的項目（KV 寫入額度、會員數造成的大量讀取）記在 `ISSUES.md` 的 Scaling 段（SCALE-001、SCALE-002）；改到 `middleware/auth.js` 的登入快取或會員清單時先看。
 - `line-admin/` 已於 2026-06 移除（曾是前端的發散複本）；如需查舊版，看 git 歷史。
 - dev 與 prod 使用不同的 KV namespace。**本地開發看不到正式資料**，測試需要的資料要自己寫進 dev namespace。`tests/unit/test_wrangler_config.mjs` 會擋住再次指回正式環境。
 - ESLint 對前端 `js/`、`helper/` 還有大量遺留 errors/warnings；CI 只強制後端。前端清完一個目錄就把它加進 CI 的 lint 範圍。
