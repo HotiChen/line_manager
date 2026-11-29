@@ -24,8 +24,8 @@ function escapeHtml(str) {
  *
  * 節點與屬性面板的 HTML 都經過 setInnerHTML（DOMPurify），它會刪掉所有 onclick／onchange／oninput／onload，
  * 也會刪掉 blob: 圖片網址 —— 所以按鈕全部失效、Richmenu 圖片出不來。這裡不放寬過濾，改成：
- *   data-fd-click／data-fd-change／data-fd-input = 方法名稱（只允許下面白名單）
- *   data-fd-args = JSON 陣列；"$value" 代入元素的值，"$node:<id>" 代入節點物件
+ *   data-fd-click／data-fd-change／data-fd-input／data-fd-mousedown = 方法名稱（只允許下面白名單）
+ *   data-fd-args = JSON 陣列；"$value" 代入元素的值，"$event" 代入事件，"$node:<id>" 代入節點物件
  *   data-fd-target="dataLoader" 呼叫 dataLoader（預設 flowDesigner）
  *   data-fd-stop = 點擊時不往上傳（避免觸發節點選取）
  * 圖片：data-fd-src 在過濾後才設定（只接受 blob: 與 https:），data-fd-load 在載入完成後呼叫。
@@ -35,15 +35,16 @@ const FD_ALLOWED = new Set([
     'expandRichmenuButtons', 'expandFlexButtons', 'expandImagemapButtons', 'updateNodeText', 'removeSequenceMessage',
     'updateMessageType', 'updateMessageContent', 'addSequenceMessage', 'updateSequenceDelay', 'updateNodeKeyword',
     'updateNodeMatchType', 'updateNodeDelay', 'updateNodeTagOperation', 'updateNodeTags', 'reloadData',
-    'drawRichmenuButtons', 'drawImagemapAreas',
+    'drawRichmenuButtons', 'drawImagemapAreas', 'startConnectionDrag',
 ]);
 
-function fdArgs(el) {
+function fdArgs(el, event) {
     let args = [];
     try { args = JSON.parse(el.dataset.fdArgs || '[]'); } catch { args = []; }
     if (!Array.isArray(args)) return [];
     return args.map((a) => {
         if (a === '$value') return el.value;
+        if (a === '$event') return event;
         if (typeof a === 'string' && a.startsWith('$node:')) {
             return window.flowDesigner ? window.flowDesigner.nodes.find((n) => n.id === a.slice(6)) : undefined;
         }
@@ -51,10 +52,10 @@ function fdArgs(el) {
     });
 }
 
-function fdInvoke(el, method) {
+function fdInvoke(el, method, event) {
     if (!method || !FD_ALLOWED.has(method)) return;
     const target = el.dataset.fdTarget === 'dataLoader' ? window.dataLoader : window.flowDesigner;
-    if (target && typeof target[method] === 'function') target[method](...fdArgs(el));
+    if (target && typeof target[method] === 'function') target[method](...fdArgs(el, event));
 }
 
 export function installFlowEventBridge(doc = document) {
@@ -65,7 +66,14 @@ export function installFlowEventBridge(doc = document) {
         const el = e.target.closest && e.target.closest('[data-fd-click]');
         if (!el) return;
         if (el.dataset.fdStop) e.stopPropagation();
-        fdInvoke(el, el.dataset.fdClick);
+        fdInvoke(el, el.dataset.fdClick, e);
+    }, true);
+    // 輸出點拉線：capture，要在節點的拖動（makeDraggable）之前攔下
+    doc.addEventListener('mousedown', (e) => {
+        const el = e.target.closest && e.target.closest('[data-fd-mousedown]');
+        if (!el) return;
+        if (el.dataset.fdStop) e.stopPropagation();
+        fdInvoke(el, el.dataset.fdMousedown, e);
     }, true);
     doc.addEventListener('change', (e) => {
         const el = e.target.closest && e.target.closest('[data-fd-change]');
@@ -1197,7 +1205,7 @@ export class FlowDesigner {
                 <div class="node-output-point"
                      data-node-id="${node.id}"
                      data-output="default"
-                     onmousedown="event.stopPropagation(); flowDesigner.startConnectionDrag('${node.id}', 'output', event, 'default');"
+                     data-fd-mousedown="startConnectionDrag" data-fd-args='["${node.id}","output","$event","default"]' data-fd-stop="1"
                      style="position: absolute; right: -8px; top: 50%; transform: translateY(-50%);
                             width: 16px; height: 16px; background: ${node.config.color};
                             border: 2px solid white; border-radius: 50%; cursor: crosshair;
@@ -1236,7 +1244,7 @@ export class FlowDesigner {
                 <div class="node-output-point"
                      data-node-id="${node.id}"
                      data-output="default"
-                     onmousedown="event.stopPropagation(); flowDesigner.startConnectionDrag('${node.id}', 'output', event, 'default');"
+                     data-fd-mousedown="startConnectionDrag" data-fd-args='["${node.id}","output","$event","default"]' data-fd-stop="1"
                      style="position: absolute; right: -8px; top: 50%; transform: translateY(-50%);
                             width: 16px; height: 16px; background: ${node.config.color};
                             border: 2px solid white; border-radius: 50%; cursor: crosshair;
@@ -1258,7 +1266,7 @@ export class FlowDesigner {
                     <div class="node-output-point"
                          data-node-id="${node.id}"
                          data-output="default"
-                         onmousedown="event.stopPropagation(); flowDesigner.startConnectionDrag('${node.id}', 'output', event, 'default');"
+                         data-fd-mousedown="startConnectionDrag" data-fd-args='["${node.id}","output","$event","default"]' data-fd-stop="1"
                          style="position: absolute; right: -8px; top: 50%; transform: translateY(-50%);
                                 width: 16px; height: 16px; background: ${node.config.color};
                                 border: 2px solid white; border-radius: 50%; cursor: crosshair;
@@ -1689,17 +1697,10 @@ export class FlowDesigner {
             return;
         }
 
-        // 獲取節點尺寸
-        const sourceWidth = sourceElement.offsetWidth;
-        const sourceHeight = sourceElement.offsetHeight;
-        const targetWidth = targetElement.offsetWidth;
-        const targetHeight = targetElement.offsetHeight;
-
-        // 直接使用節點的 position 屬性（最簡單可靠的方式）
-        const startX = (sourceNode.position?.x ?? 0) + sourceWidth;  // 右側
-        const startY = (sourceNode.position?.y ?? 0) + sourceHeight / 2;  // 中央
-        const endX = targetNode.position?.x ?? 0;  // 左側
-        const endY = (targetNode.position?.y ?? 0) + targetHeight / 2;  // 中央
+        // 舊版會在第一次畫線時自動把「中點」存成絕對座標的 controlPoint；節點一移動，線就被拉向舊位置變形。
+        // 改為只保存使用者真的拖過的彎曲（edge.bend：相對於中點的偏移），舊的 controlPoint 一律忽略。
+        if (edge.controlPoint) delete edge.controlPoint;
+        const { startX, startY, endX, endY } = this.edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement);
 
 
         // 根據目標節點類型決定連接線顏色
@@ -1724,7 +1725,7 @@ export class FlowDesigner {
         // 創建路徑
         const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         path.id = edge.id;
-        path.setAttribute('d', this.createCurvePath(startX, startY, endX, endY));
+        path.setAttribute('d', this.createCurvePath(startX, startY, endX, endY, this.bendPoint(edge, startX, startY, endX, endY)));
         path.setAttribute('stroke', strokeColor);
         path.setAttribute('stroke-width', '2');
         path.setAttribute('fill', 'none');
@@ -1765,15 +1766,10 @@ export class FlowDesigner {
         const midX = (startX + endX) / 2;
         const midY = (startY + endY) / 2;
 
-        // 如果 edge 已有保存的控制點，使用它
-        if (edge.controlPoint) {
-            controlPoint.setAttribute('cx', edge.controlPoint.x);
-            controlPoint.setAttribute('cy', edge.controlPoint.y);
-        } else {
-            controlPoint.setAttribute('cx', midX);
-            controlPoint.setAttribute('cy', midY);
-            edge.controlPoint = { x: midX, y: midY };
-        }
+        // 控制點畫在中點＋使用者的彎曲偏移；沒拖過就在中點（不寫回 edge）
+        const handle = this.bendPoint(edge, startX, startY, endX, endY) || { x: midX, y: midY };
+        controlPoint.setAttribute('cx', handle.x);
+        controlPoint.setAttribute('cy', handle.y);
 
         controlPoint.setAttribute('r', '8');
         controlPoint.setAttribute('fill', sourceNode.config.color);
@@ -1844,8 +1840,11 @@ export class FlowDesigner {
             controlPoint.setAttribute('cx', newX);
             controlPoint.setAttribute('cy', newY);
 
-            // 更新連接線路徑
-            edge.controlPoint = { x: newX, y: newY };
+            // 更新連接線路徑：彎曲存成「相對於目前中點」的偏移，節點移動時會跟著走
+            const ends = this.edgeEndpointsById(edge);
+            if (ends) {
+                edge.bend = { dx: newX - (ends.startX + ends.endX) / 2, dy: newY - (ends.startY + ends.endY) / 2 };
+            }
             const newPath = this.calculateEdgePath(edge);
             if (newPath) {
                 path.setAttribute('d', newPath);
@@ -2787,6 +2786,14 @@ export class FlowDesigner {
                 const newPath = this.calculateEdgePath(edge);
                 if (newPath) {
                     pathElement.setAttribute('d', newPath);
+                    const ends = this.edgeEndpointsById(edge);
+                    const handleEl = this.svgLayer && this.svgLayer.querySelector(`circle[data-edge-id="${edge.id}"]`);
+                    if (ends && handleEl) {
+                        const h = this.bendPoint(edge, ends.startX, ends.startY, ends.endX, ends.endY)
+                            || { x: (ends.startX + ends.endX) / 2, y: (ends.startY + ends.endY) / 2 };
+                        handleEl.setAttribute('cx', h.x);
+                        handleEl.setAttribute('cy', h.y);
+                    }
                 } else {
                     console.warn(`[updateConnectedEdges] 無法計算路徑:`, edge);
                 }
@@ -2816,20 +2823,34 @@ export class FlowDesigner {
             return null;
         }
 
-        // 獲取節點尺寸
-        const sourceWidth = sourceElement.offsetWidth;
-        const sourceHeight = sourceElement.offsetHeight;
-        const targetWidth = targetElement.offsetWidth;
-        const targetHeight = targetElement.offsetHeight;
+        const { startX, startY, endX, endY } = this.edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement);
+        return this.createCurvePath(startX, startY, endX, endY, this.bendPoint(edge, startX, startY, endX, endY));
+    }
 
-        // 直接使用節點的 position 屬性
-        const startX = sourceNode.position.x + sourceWidth;
-        const startY = sourceNode.position.y + sourceHeight / 2;
-        const endX = targetNode.position.x;
-        const endY = targetNode.position.y + targetHeight / 2;
+    /** 連線起點（來源節點右側中央）與終點（目標節點左側中央） */
+    edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement) {
+        return {
+            startX: (sourceNode.position?.x ?? 0) + sourceElement.offsetWidth,
+            startY: (sourceNode.position?.y ?? 0) + sourceElement.offsetHeight / 2,
+            endX: targetNode.position?.x ?? 0,
+            endY: (targetNode.position?.y ?? 0) + targetElement.offsetHeight / 2,
+        };
+    }
 
-        // 使用保存的控制點（如果有）
-        return this.createCurvePath(startX, startY, endX, endY, edge.controlPoint);
+    edgeEndpointsById(edge) {
+        const sourceNode = this.nodes.find(n => n.id === edge.source);
+        const targetNode = this.nodes.find(n => n.id === edge.target);
+        const sourceElement = document.getElementById(edge.source);
+        const targetElement = document.getElementById(edge.target);
+        if (!sourceNode || !targetNode || !sourceElement || !targetElement) return null;
+        return this.edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement);
+    }
+
+    /** 使用者拖過的彎曲點（中點＋偏移）；沒拖過回 null → 用預設的平滑曲線 */
+    bendPoint(edge, startX, startY, endX, endY) {
+        const b = edge && edge.bend;
+        if (!b || !Number.isFinite(b.dx) || !Number.isFinite(b.dy)) return null;
+        return { x: (startX + endX) / 2 + b.dx, y: (startY + endY) / 2 + b.dy };
     }
 
     /**

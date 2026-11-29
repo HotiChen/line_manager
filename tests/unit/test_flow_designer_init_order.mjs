@@ -37,13 +37,13 @@ describe('Flow Designer：經過 setInnerHTML 的 HTML 不可用行內事件（D
     for (const f of ['js/flow_designer.js', 'js/flow_designer_data_loader.js']) {
         it(`${f} 沒有 onclick／onchange／oninput／onload／onerror="…" 樣板`, () => {
             const src = read(f);
-            assert.doesNotMatch(src, /\son(click|change|input|load|error|keyup|keydown|blur)="/);
+            assert.doesNotMatch(src, /\son[a-z]+="/);
         });
     }
 
     it('data-fd-* 用到的方法都在白名單內（不然按了沒反應）', () => {
         const src = read('js/flow_designer.js') + read('js/flow_designer_data_loader.js');
-        const used = [...src.matchAll(/data-fd-(?:click|change|input|load)="([A-Za-z]+)"/g)].map((m) => m[1]);
+        const used = [...src.matchAll(/data-fd-(?:click|change|input|load|mousedown)="([A-Za-z]+)"/g)].map((m) => m[1]);
         assert.ok(used.length >= 20, `只找到 ${used.length} 個`);
         const allowBlock = read('js/flow_designer.js').match(/const FD_ALLOWED = new Set\(\[([\s\S]*?)\]\)/);
         assert.ok(allowBlock, '找不到 FD_ALLOWED');
