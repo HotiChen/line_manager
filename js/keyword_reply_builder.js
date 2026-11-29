@@ -19,6 +19,7 @@ import { toast, withButtonLoading } from "../helper/toast.js";
 import { setInnerHTML } from "../helper/security.js";
 import { LoadingManager } from './shared/loader.js';
 import { showConfirm } from '../helper/modal.helper.js';
+import { pickKeywordStats, EMPTY_KEYWORD_STATS } from '../helper/keyword_stats.js';
 
 // 當前編輯的關鍵字（null 表示新增模式）
 let currentEditKeyword = null;
@@ -627,10 +628,10 @@ async function fetchKeywordReplyList(userId) {
 
 async function getKeywordStats(keyword) {
   try {
-    const json = await api.post('/keyword/stats', { keyword });
-    return json.data || { total: 0, thisMonth: 0, lastMonth: 0 };
+    // 後端回的是 { success, stats }，不是 { data } —— 讀錯欄位的話整排都會是 0
+    return pickKeywordStats(await api.post('/keyword/stats', { keyword }));
   } catch {
-    return { total: 0, thisMonth: 0, lastMonth: 0 };
+    return { ...EMPTY_KEYWORD_STATS };
   }
 }
 
