@@ -51,6 +51,7 @@
 |---|---|---|---|
 | 0 | **修 GitHub 自動部署**：`CLOUDFLARE_API_TOKEN` 失效（`Authentication error [code: 10000]`，測試與 lint 都過，卡在上傳）。Cloudflare 建新 token（Edit Cloudflare Workers 範本、Zone 含 `imhoti.tw`）→ GitHub repo secret 更新 → Re-run 最新的 Deploy | LM（Tim） | 修好前每次合併 `main` 都要手動 `npm run deploy`，而且要在 `main` 最新版的資料夾執行 |
 | 0a | 手機打開 LM 後台 Rich Menu 編輯器，確認區塊動作有「產品功能」下拉、既有三顆按鈕顯示為「🧩 Image Picker：…」；分眾頁可選 `ip:vip` | 手機／LM 後台 | 2026-11-29 目錄剛設好，畫面還沒看過 |
+| 0a-1 | 部署 2026-11-29 的分眾規則修正後，到**沒有設定過規則的官方帳號**（例如「熱茶小秘書」）打開分眾圖文選單：若還看到別的帳號的 `ip:vip` 規則（紅字「找不到這個選單」），按垃圾桶刪除再「儲存所有規則」 | LM 後台 | 修正前規則存在 owner 共用的 key，切換帳號會互相看到；修正後各帳號分開，但先前可能已被複製過去 |
 | 0b | （選做）IP 呼叫 `PUT /bridge/v1/links/{id}/catalog` 登記每位攝影師的公開方案頁（`plans.html?s=…`，`kind: uri`），並重新 vendor 契約 1.1.0 | IP | 只有 Tim 一位攝影師時，Rich Menu 手動貼網址即可；第二位攝影師加入前再做 |
 | 1 | 確認未綁定客人的「我的相片」畫面 | 手機 | 未綁定會導到 `mine.html#e=bind`。已綁定那條路徑 2026-11-25 夜實測過 |
 | 2 | 處理 L2 審查的三個「應修」 | IP | ①identity 節流只有全站 key、沒有 per-IP ②公開路由每次請求跑無索引全表 DELETE，且在 cap 之前 ③`main` 上兩個 D1 statement 預算測試是紅的（3028/3030），10 分鐘 cron 距上限只剩 8 句 |

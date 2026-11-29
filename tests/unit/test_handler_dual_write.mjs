@@ -270,7 +270,7 @@ describe('segmented_richmenu.js — 已切換到 bot_store', () => {
         assert.equal(body.rules[0].match.tag, '新');
     });
 
-    it('儲存時雙寫', async () => {
+    it('儲存時只寫目前帳號（規則含該帳號的 Rich Menu id，不寫 owner 共用的舊 key，免得出現在別的帳號）', async () => {
         await segmentedHandler.route(
             post('/richmenu/segmented/save', { rules: [{ match: { tag: 'VIP' }, priority: 1, richMenuId: 'r1' }] }),
             env, USER, '/richmenu/segmented/save'
@@ -278,7 +278,7 @@ describe('segmented_richmenu.js — 已切換到 bot_store', () => {
 
         const saved = [{ match: { tag: 'VIP' }, priority: 1, richMenuId: 'r1' }];
         assert.deepEqual(await readRaw(env, BotKeys.segmentedRichMenuRules(BOT)), saved);
-        assert.deepEqual(await readRaw(env, V1Keys.segmentedRichMenuRules(USER)), saved);
+        assert.equal(await readRaw(env, V1Keys.segmentedRichMenuRules(USER)), null);
     });
 
     it('LM-4R：舊格式 {tag, richMenuId} 與壞規則一律 400，不寫入', async () => {

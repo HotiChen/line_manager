@@ -51,8 +51,12 @@ describe('RESOURCES 對照表', () => {
             const { bot, v1 } = store.keys(name, ...args);
 
             assert.ok(bot, `${name}: bot key 應該組得出來`);
-            assert.ok(v1, `${name}: v1 key 應該組得出來`);
             assert.ok(bot.startsWith(`bot:${BOT}:`), `${name}: bot key 必須在 bot 命名空間下`);
+            if (spec.botScoped) {
+                assert.equal(v1, null, `${name}: 只屬於單一帳號的資源在有 botId 時不可有 v1 key`);
+                continue;
+            }
+            assert.ok(v1, `${name}: v1 key 應該組得出來`);
             assert.ok(v1.includes(USER), `${name}: v1 key 必須帶 userId`);
         }
     });
@@ -416,5 +420,51 @@ describe('openBotStore', () => {
     it('完全沒有資料的新使用者也不可丟錯', async () => {
         const store = await openBotStore(createEnv(), USER);
         assert.equal(store.legacyOnly, true);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// 只屬於單一官方帳號的資源（分眾圖文選單規則）
+// ---------------------------------------------------------------------------
+
+describe('BotStore — 只屬於單一官方帳號的資源（segmentedRichMenuRules）', () => {
+    const BOT_B = 'Ubot000000000000000000000000002';
+    const RULES_A = [{ match: { segment: 'ip:vip' }, priority: 1, richMenuId: 'richmenu-of-bot-a' }];
+
+    it('規則裡是 A 帳號的 Rich Menu id：B 帳號讀不到 A 的規則（不回退到 owner 共用的舊 key）', async () => {
+        const env = createEnv();
+        await new BotStore(env, USER, BOT).put('segmentedRichMenuRules', RULES_A);
+
+        const rulesB = await new BotStore(env, USER, BOT_B).getOr('segmentedRichMenuRules', []);
+        assert.deepEqual(rulesB, []);
+        // A 自己仍讀得到
+        assert.deepEqual(await new BotStore(env, USER, BOT).getOr('segmentedRichMenuRules', []), RULES_A);
+    });
+
+    it('算得出 botId 時不再寫 owner 共用的舊 key', async () => {
+        const env = createEnv();
+        await new BotStore(env, USER, BOT).put('segmentedRichMenuRules', RULES_A);
+        assert.equal(await env.KV_LINE_STORAGE.get(V1Keys.segmentedRichMenuRules(USER)), null);
+        assert.equal(await env.KV_LINE_STORAGE.get(BotKeys.segmentedRichMenuRules(BOT)), JSON.stringify(RULES_A));
+    });
+
+    it('已經存在的舊 key 不會被 B 帳號讀到（之前雙寫留下的資料）', async () => {
+        const env = createEnv();
+        await env.KV_LINE_STORAGE.put(V1Keys.segmentedRichMenuRules(USER), JSON.stringify(RULES_A));
+        const store = new BotStore(env, USER, BOT_B);
+        assert.deepEqual(await store.getOr('segmentedRichMenuRules', []), []);
+        assert.deepEqual(store.fallbacks, []);
+    });
+
+    it('算不出 botId 時仍走舊 key（降級路徑不變）', async () => {
+        const env = createEnv();
+        const legacy = new BotStore(env, USER, null);
+        await legacy.put('segmentedRichMenuRules', RULES_A);
+        assert.deepEqual(await legacy.getOr('segmentedRichMenuRules', []), RULES_A);
+    });
+
+    it('回填只複製到目前的官方帳號（copy: current），不會把 A 的規則複製到其他帳號', () => {
+        assert.equal(RESOURCES.segmentedRichMenuRules.copy, 'current');
+        assert.equal(RESOURCES.segmentedRichMenuRules.botScoped, true);
     });
 });

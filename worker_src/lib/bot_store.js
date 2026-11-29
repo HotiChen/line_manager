@@ -78,12 +78,16 @@ export const RESOURCES = {
     quickReplies: { bot: BotKeys.quickReplies, v1: V1Keys.quickReplyList, args: 0, copy: 'all', switched: true },
         welcome: { bot: BotKeys.welcome, v1: V1Keys.welcomeMessage, args: 0, copy: 'all', switched: true },
         tierConfig: { bot: BotKeys.tierConfig, v1: V1Keys.tierConfig, args: 0, copy: 'all', switched: true },
+    // 規則裡是某個官方帳號自己的 Rich Menu id，不能跨帳號共用：
+    // botScoped = 算得出 botId 時只讀寫 bot key，不回退、也不雙寫 owner 共用的舊 key
+    // （否則 A 帳號存的規則會在 B 帳號出現，B 的好友會被套用不存在的選單）。
     segmentedRichMenuRules: {
         bot: BotKeys.segmentedRichMenuRules,
         v1: V1Keys.segmentedRichMenuRules,
         args: 0,
-        copy: 'all',
+        copy: 'current',
         switched: true,
+        botScoped: true,
     },
         richMenuMeta: { bot: BotKeys.richMenuMeta, v1: V1Keys.richmenuMeta, args: 1, copy: 'all', switched: true },
 
@@ -191,8 +195,10 @@ export class BotStore {
         // v1 也可能組不出來：以 botId 建立的 store（webhook 路徑）在反查不到
         // owner 時沒有 userId 可用。那種情況下只走新命名空間 —— 總比把資料
         // 寫進 `member_profile_null_...` 好。
-        const v1 = usableComponent(this.userId) ? spec.v1(this.userId, ...args) : null;
         const bot = usableComponent(this.botId) ? tryBotKey(spec.bot, this.botId, args) : null;
+        const v1 = usableComponent(this.userId) && !(spec.botScoped && bot !== null)
+            ? spec.v1(this.userId, ...args)
+            : null;
 
         if (this.botId && bot === null) {
             console.warn(`[bot_store] unmappable resource=${resource} — key 組件含有分隔符，只走舊命名空間`);
