@@ -122,4 +122,5 @@ Flow Designer 沒有瀏覽器測試套件。這次用 Playwright 開 `pages/flow
 
 - 登記產品／改權限是營運操作（`BRIDGE_ADMIN_SECRET` + `PATCH /bridge/v1/admin/products/{id}`），scopes 與 `url_domains` 只增不減；要重新連結才會拿到新 scope。
 - 在 LM 後台找：側邊選單「系統整合」，頁面下方「已連結的產品」→「備用訊息」，再往下是「LINE 身分（我的相片）」。
+- **IP 的頁面不在 workers.dev 上**：`mine.html`、`plans.html` 這些靜態頁由 `https://imhoti.tw/studio/` 提供（worker.js 的 `LINE_PICK_PAGE`），`imagepicker.hotichen.workers.dev` 只收 API，開頁面會得到 `{"error":"Unauthorized"}`。要直接看畫面就開 `https://imhoti.tw/studio/mine.html#e=bind`。
 - **IP 的資料夾有兩層同一個 repo 的 checkout**：`~/Desktop/Claude code/imge_picker`（外層，HEAD 停在 `db03cf6`，`worker/wrangler.toml` 裡連 `LINE_MY_PHOTOS` 都還沒有）與 `~/Desktop/Claude code/imge_picker/imge_picker`（內層，現行版本）。部署或跑遷移前先 `git log --oneline -1` 確認在內層，不然會部到舊版。
