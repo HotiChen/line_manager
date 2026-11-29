@@ -466,7 +466,7 @@ export class FlowDataLoader {
                 <div class="alert alert-warning">
                     <i class="${config.icon}"></i>
                     尚無可用的${config.title}
-                    <button class="btn btn-sm btn-primary mt-2" onclick="dataLoader.reloadData('${type}')">
+                    <button class="btn btn-sm btn-primary mt-2" data-fd-click="reloadData" data-fd-target="dataLoader" data-fd-args='["${type}"]'>
                         <i class="bi bi-arrow-clockwise"></i> 重新載入
                     </button>
                 </div>
@@ -495,7 +495,7 @@ export class FlowDataLoader {
 
         html += `
             </select>
-            <button class="btn btn-sm btn-outline-secondary w-100" onclick="dataLoader.reloadData('${type}')">
+            <button class="btn btn-sm btn-outline-secondary w-100" data-fd-click="reloadData" data-fd-target="dataLoader" data-fd-args='["${type}"]'>
                 <i class="bi bi-arrow-clockwise"></i> 重新載入
             </button>
         `;

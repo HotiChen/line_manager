@@ -18,6 +18,81 @@ function escapeHtml(str) {
     return div.innerHTML;
 }
 
+
+/**
+ * 事件轉接器（2026-11-29）
+ *
+ * 節點與屬性面板的 HTML 都經過 setInnerHTML（DOMPurify），它會刪掉所有 onclick／onchange／oninput／onload，
+ * 也會刪掉 blob: 圖片網址 —— 所以按鈕全部失效、Richmenu 圖片出不來。這裡不放寬過濾，改成：
+ *   data-fd-click／data-fd-change／data-fd-input = 方法名稱（只允許下面白名單）
+ *   data-fd-args = JSON 陣列；"$value" 代入元素的值，"$node:<id>" 代入節點物件
+ *   data-fd-target="dataLoader" 呼叫 dataLoader（預設 flowDesigner）
+ *   data-fd-stop = 點擊時不往上傳（避免觸發節點選取）
+ * 圖片：data-fd-src 在過濾後才設定（只接受 blob: 與 https:），data-fd-load 在載入完成後呼叫。
+ */
+const FD_ALLOWED = new Set([
+    'zoomNode', 'hideSearch', 'deleteNode', 'selectRichmenu', 'selectFlex', 'selectImagemap', 'selectKeyword',
+    'expandRichmenuButtons', 'expandFlexButtons', 'expandImagemapButtons', 'updateNodeText', 'removeSequenceMessage',
+    'updateMessageType', 'updateMessageContent', 'addSequenceMessage', 'updateSequenceDelay', 'updateNodeKeyword',
+    'updateNodeMatchType', 'updateNodeDelay', 'updateNodeTagOperation', 'updateNodeTags', 'reloadData',
+    'drawRichmenuButtons', 'drawImagemapAreas',
+]);
+
+function fdArgs(el) {
+    let args = [];
+    try { args = JSON.parse(el.dataset.fdArgs || '[]'); } catch { args = []; }
+    if (!Array.isArray(args)) return [];
+    return args.map((a) => {
+        if (a === '$value') return el.value;
+        if (typeof a === 'string' && a.startsWith('$node:')) {
+            return window.flowDesigner ? window.flowDesigner.nodes.find((n) => n.id === a.slice(6)) : undefined;
+        }
+        return a;
+    });
+}
+
+function fdInvoke(el, method) {
+    if (!method || !FD_ALLOWED.has(method)) return;
+    const target = el.dataset.fdTarget === 'dataLoader' ? window.dataLoader : window.flowDesigner;
+    if (target && typeof target[method] === 'function') target[method](...fdArgs(el));
+}
+
+export function installFlowEventBridge(doc = document) {
+    if (doc.__fdBridgeInstalled) return;
+    doc.__fdBridgeInstalled = true;
+    // capture：data-fd-stop 要在節點自己的 onclick（選取節點）之前攔下
+    doc.addEventListener('click', (e) => {
+        const el = e.target.closest && e.target.closest('[data-fd-click]');
+        if (!el) return;
+        if (el.dataset.fdStop) e.stopPropagation();
+        fdInvoke(el, el.dataset.fdClick);
+    }, true);
+    doc.addEventListener('change', (e) => {
+        const el = e.target.closest && e.target.closest('[data-fd-change]');
+        if (el) fdInvoke(el, el.dataset.fdChange);
+    });
+    doc.addEventListener('input', (e) => {
+        const el = e.target.closest && e.target.closest('[data-fd-input]');
+        if (el) fdInvoke(el, el.dataset.fdInput);
+    });
+}
+
+export function wireSanitizedImages(root) {
+    root.querySelectorAll('img[data-fd-src]').forEach((img) => {
+        const url = img.dataset.fdSrc || '';
+        if (img.dataset.fdLoad) {
+            img.addEventListener('load', () => fdInvoke(img, img.dataset.fdLoad), { once: true });
+        }
+        if (img.dataset.fdFallback) {
+            img.addEventListener('error', () => {
+                img.style.display = 'none';
+                if (img.nextElementSibling) img.nextElementSibling.style.display = 'block';
+            }, { once: true });
+        }
+        if (/^(blob:|https:)/.test(url)) img.src = url;
+    });
+}
+
 /**
  * 節點類型定義
  */
@@ -1077,10 +1152,10 @@ export class FlowDesigner {
                     <span style="font-weight: bold;">${node.data.label || node.data.name || node.config.label}</span>
                 </div>
                 <div class="node-zoom-controls" style="display: flex; gap: 4px;">
-                    <button onclick="flowDesigner.zoomNode('${node.id}', 0.1); event.stopPropagation();" 
+                    <button data-fd-click="zoomNode" data-fd-args='["${node.id}",0.1]' data-fd-stop="1" 
                             style="width: 20px; height: 20px; border: none; background: #ecf0f1; border-radius: 3px; cursor: pointer; font-size: 12px; line-height: 1;"
                             title="放大">+</button>
-                    <button onclick="flowDesigner.zoomNode('${node.id}', -0.1); event.stopPropagation();" 
+                    <button data-fd-click="zoomNode" data-fd-args='["${node.id}",-0.1]' data-fd-stop="1" 
                             style="width: 20px; height: 20px; border: none; background: #ecf0f1; border-radius: 3px; cursor: pointer; font-size: 12px; line-height: 1;"
                             title="縮小">-</button>
                 </div>
@@ -1092,10 +1167,10 @@ export class FlowDesigner {
             const imageContainerId = `richmenu-img-${node.id}`;
             innerHTML += `
                 <div style="margin-bottom: 8px; position: relative;" id="${imageContainerId}">
-                    <img src="${node.data.imageUrl}" 
+                    <img data-fd-src="${node.data.imageUrl}"
                          style="width: 100%; height: auto; border-radius: 4px; border: 1px solid #ddd; display: block;"
                          alt="${node.data.name}"
-                         onload="flowDesigner.drawRichmenuButtons('${node.id}', '${imageContainerId}')">
+                         data-fd-load="drawRichmenuButtons" data-fd-args='["${node.id}","${imageContainerId}"]'>
                 </div>
                 <div style="font-size: 11px; color: #666; margin-bottom: 4px;">
                     <strong>${node.data.name}</strong>
@@ -1137,11 +1212,10 @@ export class FlowDesigner {
 
             innerHTML += `
                 <div style="margin-bottom: 8px; position: relative;" id="${imageContainerId}">
-                    <img src="${imagemapImageUrl}" 
+                    <img data-fd-src="${imagemapImageUrl}"
                          style="width: 100%; height: auto; border-radius: 4px; border: 1px solid #ddd; display: block; max-width: 280px;"
                          alt="${node.data.altText || node.data.title || 'Imagemap'}"
-                         onload="flowDesigner.drawImagemapAreas('${node.id}', '${imageContainerId}')"
-                         onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">
+                         data-fd-load="drawImagemapAreas" data-fd-args='["${node.id}","${imageContainerId}"]' data-fd-fallback="1">
                     <div style="display: none; padding: 20px; background: #f8f9fa; border-radius: 4px; text-align: center; color: #6c757d;">
                         <i class="bi bi-image" style="font-size: 24px;"></i>
                         <div style="font-size: 11px; margin-top: 8px;">圖片載入失敗</div>
@@ -1196,6 +1270,7 @@ export class FlowDesigner {
         }
 
         setInnerHTML(nodeElement, innerHTML);
+        wireSanitizedImages(nodeElement);
 
         // 點擊選中
         nodeElement.onclick = (e) => {
@@ -2056,7 +2131,7 @@ export class FlowDesigner {
                 <i class="bi bi-search" style="color:#666;"></i>
                 <input type="text" id="flow-search-input" placeholder="搜尋節點名稱、類型…"
                     style="flex:1; border:none; outline:none; font-size:15px;">
-                <button onclick="flowDesigner.hideSearch()"
+                <button data-fd-click="hideSearch"
                     style="border:none; background:none; cursor:pointer; color:#aaa; font-size:16px;">✕</button>
             </div>
             <div id="flow-search-results" style="max-height:280px; overflow-y:auto;"></div>
@@ -2792,7 +2867,7 @@ export class FlowDesigner {
             <p class="text-muted small">${node.config.description}</p>
             <hr>
             ${this.renderNodeProperties(node)}
-            <button class="btn btn-sm btn-danger w-100 mt-3" onclick="flowDesigner.deleteNode('${nodeId}')">
+            <button class="btn btn-sm btn-danger w-100 mt-3" data-fd-click="deleteNode" data-fd-args='["${nodeId}"]'>
                 <i class="bi bi-trash"></i> 刪除節點
             </button>
         `);
@@ -2854,7 +2929,7 @@ export class FlowDesigner {
             
             ${!shouldDisableSelector ? `
                 <button class="btn btn-sm btn-primary w-100 mt-2" 
-                        onclick="flowDesigner.selectRichmenu('${node.id}')">
+                        data-fd-click="selectRichmenu" data-fd-args='["${node.id}"]'>
                     <i class="bi bi-arrow-right-circle"></i> 載入 Richmenu
                 </button>
             ` : ''}
@@ -2862,7 +2937,7 @@ export class FlowDesigner {
             ${node.data.buttons.length > 0 ? `
                 <div class="mt-3">
                     <button class="btn btn-sm btn-success w-100" 
-                            onclick="flowDesigner.expandRichmenuButtons(flowDesigner.nodes.find(n => n.id === '${node.id}'))">
+                            data-fd-click="expandRichmenuButtons" data-fd-args='["$node:${node.id}"]'>
                         <i class="bi bi-diagram-3"></i> 展開所有按鈕
                     </button>
                 </div>
@@ -2888,14 +2963,14 @@ export class FlowDesigner {
             ${dataLoader.renderResourceSelector('flex', node.data.flexId)}
             
             <button class="btn btn-sm btn-primary w-100 mt-2" 
-                    onclick="flowDesigner.selectFlex('${node.id}')">
+                    data-fd-click="selectFlex" data-fd-args='["${node.id}"]'>
                 <i class="bi bi-arrow-right-circle"></i> 載入 Flex Message
             </button>
             
             ${node.data.buttons && node.data.buttons.length > 0 ? `
                 <div class="mt-3">
                     <button class="btn btn-sm btn-success w-100" 
-                            onclick="flowDesigner.expandFlexButtons(flowDesigner.nodes.find(n => n.id === '${node.id}'))">
+                            data-fd-click="expandFlexButtons" data-fd-args='["$node:${node.id}"]'>
                         <i class="bi bi-diagram-3"></i> 自動展開所有按鈕
                     </button>
                 </div>
@@ -2927,7 +3002,7 @@ export class FlowDesigner {
             
             ${!shouldDisableSelector ? `
                 <button class="btn btn-sm btn-primary w-100 mt-2" 
-                        onclick="flowDesigner.selectImagemap('${node.id}')">
+                        data-fd-click="selectImagemap" data-fd-args='["${node.id}"]'>
                     <i class="bi bi-arrow-right-circle"></i> 載入 Imagemap
                 </button>
             ` : ''}
@@ -2935,7 +3010,7 @@ export class FlowDesigner {
             ${node.data.actions && node.data.actions.length > 0 ? `
                 <div class="mt-3">
                     <button class="btn btn-sm btn-success w-100" 
-                            onclick="flowDesigner.expandImagemapButtons(flowDesigner.nodes.find(n => n.id === '${node.id}'))">
+                            data-fd-click="expandImagemapButtons" data-fd-args='["$node:${node.id}"]'>
                         <i class="bi bi-diagram-3"></i> 展開所有區域
                     </button>
                 </div>
@@ -2961,7 +3036,7 @@ export class FlowDesigner {
             <div class="mb-3">
                 <label class="form-label">訊息內容</label>
                 <textarea class="form-control" rows="4" id="text-content-${node.id}"
-                          oninput="flowDesigner.updateNodeText('${node.id}', this.value)">${node.data.text || ''}</textarea>
+                          data-fd-input="updateNodeText" data-fd-args='["${node.id}","$value"]'>${node.data.text || ''}</textarea>
                 <div class="form-text">最多 2000 字</div>
             </div>
         `;
@@ -2976,19 +3051,19 @@ export class FlowDesigner {
             <div class="message-item mb-2 p-2 border rounded" data-index="${index}">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                     <span class="badge bg-primary">${index + 1}</span>
-                    <button class="btn btn-sm btn-danger" onclick="flowDesigner.removeSequenceMessage('${node.id}', ${index})">
+                    <button class="btn btn-sm btn-danger" data-fd-click="removeSequenceMessage" data-fd-args='["${node.id}",${index}]'>
                         <i class="bi bi-trash"></i>
                     </button>
                 </div>
                 <div class="mb-1">
-                    <select class="form-select form-select-sm" onchange="flowDesigner.updateMessageType('${node.id}', ${index}, this.value)">
+                    <select class="form-select form-select-sm" data-fd-change="updateMessageType" data-fd-args='["${node.id}",${index},"$value"]'>
                         <option value="text" ${msg.type === 'text' ? 'selected' : ''}>文字訊息</option>
                         <option value="image" ${msg.type === 'image' ? 'selected' : ''}>圖片訊息 (暫未支援)</option>
                     </select>
                 </div>
                 ${msg.type === 'text' ? `
                     <textarea class="form-control form-control-sm" rows="2" 
-                              onchange="flowDesigner.updateMessageContent('${node.id}', ${index}, this.value)">${msg.text || ''}</textarea>
+                              data-fd-change="updateMessageContent" data-fd-args='["${node.id}",${index},"$value"]'>${msg.text || ''}</textarea>
                 ` : ''}
             </div>
         `).join('');
@@ -2998,7 +3073,7 @@ export class FlowDesigner {
                 <div class="d-flex justify-content-between align-items-center mb-2">
                     <label class="form-label mb-0">訊息列表 (${messages.length}/5)</label>
                     <button class="btn btn-sm btn-success" 
-                            onclick="flowDesigner.addSequenceMessage('${node.id}')"
+                            data-fd-click="addSequenceMessage" data-fd-args='["${node.id}"]'
                             ${messages.length >= 5 ? 'disabled' : ''}>
                         <i class="bi bi-plus-circle"></i> 新增
                     </button>
@@ -3011,7 +3086,7 @@ export class FlowDesigner {
                 <label class="form-label">訊息間延遲（毫秒）</label>
                 <input type="number" class="form-control" min="0" max="5000" step="100"
                        value="${node.data.delay || 0}"
-                       onchange="flowDesigner.updateSequenceDelay('${node.id}', this.value)">
+                       data-fd-change="updateSequenceDelay" data-fd-args='["${node.id}","$value"]'>
                 <div class="form-text">0-5000 毫秒</div>
             </div>
         `;
@@ -3024,7 +3099,7 @@ export class FlowDesigner {
         return `
             <div class="mb-3">
                 ${dataLoader.renderResourceSelector('keyword', node.data.keyword)}
-                <button class="btn btn-primary w-100 mt-2" onclick="flowDesigner.selectKeyword('${node.id}')">
+                <button class="btn btn-primary w-100 mt-2" data-fd-click="selectKeyword" data-fd-args='["${node.id}"]'>
                     <i class="bi bi-download"></i> 載入 Keyword
                 </button>
             </div>
@@ -3032,13 +3107,13 @@ export class FlowDesigner {
                 <label class="form-label">關鍵字</label>
                 <input type="text" class="form-control" value="${node.data.keyword || ''}"
                        id="keyword-${node.id}"
-                       onchange="flowDesigner.updateNodeKeyword('${node.id}', this.value)" readonly>
+                       data-fd-change="updateNodeKeyword" data-fd-args='["${node.id}","$value"]' readonly>
                 <small class="text-muted">從上方選擇關鍵字後載入</small>
             </div>
             <div class="mb-3">
                 <label class="form-label">比對方式</label>
                 <select class="form-select" id="match-type-${node.id}"
-                        onchange="flowDesigner.updateNodeMatchType('${node.id}', this.value)" disabled>
+                        data-fd-change="updateNodeMatchType" data-fd-args='["${node.id}","$value"]' disabled>
                     <option value="exact" ${node.data.matchType === 'exact' ? 'selected' : ''}>完全符合</option>
                     <option value="contains" ${node.data.matchType === 'contains' ? 'selected' : ''}>包含</option>
                     <option value="regex" ${node.data.matchType === 'regex' ? 'selected' : ''}>正則表達式</option>
@@ -3058,7 +3133,7 @@ export class FlowDesigner {
                 <input type="number" class="form-control" min="1" max="300"
                        value="${node.data.seconds}"
                        id="delay-${node.id}"
-                       onchange="flowDesigner.updateNodeDelay('${node.id}', this.value)">
+                       data-fd-change="updateNodeDelay" data-fd-args='["${node.id}","$value"]'>
                 <div class="form-text">1-300 秒</div>
             </div>
         `;
@@ -3072,7 +3147,7 @@ export class FlowDesigner {
             <div class="mb-3">
                 <label class="form-label">操作類型</label>
                 <select class="form-select" id="tag-operation-${node.id}"
-                        onchange="flowDesigner.updateNodeTagOperation('${node.id}', this.value)">
+                        data-fd-change="updateNodeTagOperation" data-fd-args='["${node.id}","$value"]'>
                     <option value="add" ${node.data.operation === 'add' ? 'selected' : ''}>新增標籤</option>
                     <option value="remove" ${node.data.operation === 'remove' ? 'selected' : ''}>移除標籤</option>
                 </select>
@@ -3083,7 +3158,7 @@ export class FlowDesigner {
                        placeholder="輸入標籤，用逗號分隔"
                        value="${(node.data.tags || []).join(', ')}"
                        id="tags-${node.id}"
-                       onchange="flowDesigner.updateNodeTags('${node.id}', this.value)">
+                       data-fd-change="updateNodeTags" data-fd-args='["${node.id}","$value"]'>
             </div>
         `;
     }
@@ -4899,6 +4974,10 @@ export class FlowDesigner {
                 this.flowId = parsed.flowId;
                 this.flowName = parsed.flowName;
                 this.renderAll();
+                // 草稿裡的 Richmenu 圖片是上一頁的 blob: 網址，重新整理後已失效 → 重新抓
+                if (this.nodes.some(n => n.type === NodeTypes.RICHMENU && n.data && n.data.richmenuId)) {
+                    this.refreshAllRichmenuData().catch(err => console.warn('重新載入 Richmenu 圖片失敗:', err));
+                }
             } catch (err) {
                 console.error('載入草稿失敗:', err);
             }
@@ -5321,8 +5400,8 @@ export class FlowDesigner {
                         if (node) {
                             const details = await dataLoader.loadRichmenuDetails(entry.richMenuId);
                             if (details) {
-                                node.data = { ...node.data, ...details, label: `[${entry.conditionText}] ${details.name}` };
-                                const existingEl = document.getElementById(`node-${node.id}`);
+                                node.data = { ...node.data, ...details, richmenuId: details.richMenuId, label: `[${entry.conditionText}] ${details.name}` };
+                                const existingEl = document.getElementById(node.id);
                                 if (existingEl) existingEl.remove();
                                 this.renderNode(node);
                                 await this.expandRichmenuButtons(node);
@@ -5506,6 +5585,7 @@ export async function pageInit() {
         }
 
         // 初始化 Flow Designer
+        installFlowEventBridge();
         window.flowDesigner = new FlowDesigner('flow-canvas');
 
         // 標記已初始化
