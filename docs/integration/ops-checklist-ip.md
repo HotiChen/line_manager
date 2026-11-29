@@ -93,6 +93,8 @@
 | A2 產品功能下拉 | **過**。下拉有「產品功能（已連結產品）」、群組標題 `Image Picker 選片系統`、三個選項（我的相片／工作室方案／查詢進度）、自動帶入網址與中文按鈕標籤；同步後手機按下去 IP 有回。**只有 Rich Menu 有這個下拉**（Quick Reply／Imagemap／Flex 的動作清單沒有 `product`），但後端只看 postback 前綴，那些地方手動填 `px:ip:plans` 一樣會通 |
 | A3 殘留分眾規則 | **過**，熱茶小秘書乾淨、沒有殘留，兩個帳號互不干擾 |
 | A6 Flow Designer 寫回 | **四個檢查點全過**：手機按那格出 Flex、分眾規則改指新選單、「到編輯器修改」會自動選好選單（`?edit=`，先前沒在真頁面測過）、編輯器改過後的「已在別處改過」提示與重設 |
+| A5 未綁定的「我的相片」 | **畫面過**：`https://imhoti.tw/studio/mine.html#e=bind` 顯示「請先在 LINE 完成綁定」。**完整導向還沒測**（要一個沒綁過的 LINE 帳號按 Rich Menu 的「我的相片」，驗 302 到 `#e=bind`） |
+| A4 VIP 分眾 | **過**。LM 建 `ip:vip` 規則 → IP 客人卡勾 VIP → `PUT /contacts/{ref}/segment` → 手機上 Rich Menu 換成 VIP 選單；取消勾選會回到預設 |
 | 電腦版看不到回覆 | 不是 bug，是同步時間差，後來正常 |
 | 產品回覆的版面 | 太擠。`buildFlexMessage` 改了（`780411d`）：標題下加分隔線、內文按行拆成獨立 text、留白統一、按鈕改 LINE 綠。**要本機 `npm run deploy` 才會上線** |
 
