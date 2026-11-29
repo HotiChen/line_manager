@@ -125,8 +125,11 @@ export class FlowDataLoader {
                 imageUrl = URL.createObjectURL(blob);
             }
 
+            const aliasList = await this.loadAliases();
+            const ownAlias = aliasList.find(a => a.richMenuId === richMenuId);
             const details = {
                 richMenuId: richMenuId,
+                alias: ownAlias ? ownAlias.richMenuAliasId : '',
                 name: metadata.name || richMenuId,
                 size: metadata.size || { width: 2500, height: 1686 },
                 chatBarText: metadata.chatBarText || '選單',
@@ -400,6 +403,14 @@ export class FlowDataLoader {
     /**
      * 載入所有必要資料（初始化用）
      */
+    /** 丟掉選單清單與別名快取，重新從 LINE 讀（在編輯器改過選單後用） */
+    async refreshRichmenuState() {
+        this.cache.richmenus = null;
+        this.cache.aliases = null;
+        const [richmenus, aliases] = await Promise.all([this.loadRichmenus(), this.loadAliases()]);
+        return { richmenus, aliases };
+    }
+
     /** Rich Menu 別名（寫回 Rich Menu、改接到其他選單時要用） */
     async loadAliases() {
         if (this.cache.aliases) return this.cache.aliases;

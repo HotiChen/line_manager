@@ -294,3 +294,34 @@ describe('helper/flow_bridge.js — 寫回 Rich Menu（planRichMenuWriteBack）'
         assert.equal(formatFlowActionLabel({ type: 'postback', data: 'px:ip:plans', label: 'px:ip:plans' }, catalog), '🧩 Image Picker：工作室方案');
     });
 });
+
+describe('helper/flow_bridge.js — 選單在別處改過（findCurrentRichMenu / richMenuButtonsDiffer）', () => {
+    const list = [
+        { richMenuId: 'rm-new', name: '主頁面', areas: [] },
+        { richMenuId: 'rm-vip', name: '會員內頁', areas: [] },
+        { richMenuId: 'rm-x1', name: '重複', areas: [] },
+        { richMenuId: 'rm-x2', name: '重複', areas: [] },
+    ];
+    const aliases = [{ richMenuAliasId: 'main', richMenuId: 'rm-new' }];
+
+    it('原 ID 還在 → 用原 ID；換了 ID → 先用別名、再用唯一名稱；名稱重複或都找不到 → null', async () => {
+        const { findCurrentRichMenu } = await import('../../helper/flow_bridge.js');
+        assert.equal(findCurrentRichMenu({ richMenuId: 'rm-vip' }, list, aliases).via, 'id');
+        assert.deepEqual(
+            (({ richMenuId, via }) => ({ richMenuId, via }))(findCurrentRichMenu({ richMenuId: 'rm-old', alias: 'main', name: '別的名字' }, list, aliases)),
+            { richMenuId: 'rm-new', via: 'alias' });
+        assert.equal(findCurrentRichMenu({ richMenuId: 'rm-old', name: '主頁面' }, list, aliases).via, 'name');
+        assert.equal(findCurrentRichMenu({ richMenuId: 'rm-old', name: '重複' }, list, aliases), null);
+        assert.equal(findCurrentRichMenu({ richMenuId: 'rm-old', alias: 'gone', name: '沒有' }, list, aliases), null);
+    });
+
+    it('按鈕數或任一格的範圍／動作不同 → changed；label 以外的鍵順序不同不算', async () => {
+        const { richMenuButtonsDiffer } = await import('../../helper/flow_bridge.js');
+        const one = [{ bounds: { x: 0, y: 0, width: 10, height: 10 }, action: { type: 'uri', uri: 'https://a', label: 'A' } }];
+        const reordered = [{ action: { label: 'A', uri: 'https://a', type: 'uri' }, bounds: { height: 10, width: 10, y: 0, x: 0 } }];
+        assert.equal(richMenuButtonsDiffer(one, reordered).changed, false);
+        const two = [...one, { bounds: { x: 10, y: 0, width: 10, height: 10 }, action: { type: 'message', text: 'hi' } }];
+        assert.deepEqual(richMenuButtonsDiffer(one, two), { changed: true, before: 1, after: 2 });
+        assert.equal(richMenuButtonsDiffer(one, [{ ...one[0], action: { type: 'uri', uri: 'https://b', label: 'A' } }]).changed, true);
+    });
+});

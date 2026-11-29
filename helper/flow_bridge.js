@@ -397,3 +397,41 @@ export function planRichMenuWriteBack({ menuNodeId, buttons = [], nodes = [], ed
 
   return { areas, changes, errors };
 }
+
+function stableJson(v) {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
+  if (v && typeof v === 'object') return `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(',')}}`;
+  return JSON.stringify(v === undefined ? null : v);
+}
+
+/**
+ * 找出畫布上這個選單在 LINE 上「現在」是哪一個。
+ * 編輯選單會換新 ID（LINE 不能改選單），所以依序用：原 ID → 別名 → 名稱（唯一時）。
+ *
+ * @returns {{menu: object, richMenuId: string, via: 'id'|'alias'|'name'}|null}
+ */
+export function findCurrentRichMenu({ richMenuId, alias, name } = {}, richmenus = [], aliases = []) {
+  const list = Array.isArray(richmenus) ? richmenus.filter(m => m && m.richMenuId) : [];
+  const byId = list.find(m => m.richMenuId === richMenuId);
+  if (byId) return { menu: byId, richMenuId: byId.richMenuId, via: 'id' };
+  if (alias) {
+    const a = (Array.isArray(aliases) ? aliases : []).find(x => x && x.richMenuAliasId === alias);
+    const m = a && list.find(x => x.richMenuId === a.richMenuId);
+    if (m) return { menu: m, richMenuId: m.richMenuId, via: 'alias' };
+  }
+  if (name) {
+    const same = list.filter(m => m.name === name);
+    if (same.length === 1) return { menu: same[0], richMenuId: same[0].richMenuId, via: 'name' };
+  }
+  return null;
+}
+
+/**
+ * 畫布上記的按鈕和 LINE 上的實際區域是否不同（在編輯器改過）。
+ * @returns {{changed: boolean, before: number, after: number}}
+ */
+export function richMenuButtonsDiffer(buttons = [], areas = []) {
+  const a = (Array.isArray(buttons) ? buttons : []).map(b => stableJson({ bounds: b && b.bounds, action: b && b.action }));
+  const b = (Array.isArray(areas) ? areas : []).map(x => stableJson({ bounds: x && x.bounds, action: x && x.action }));
+  return { changed: a.length !== b.length || a.some((v, i) => v !== b[i]), before: a.length, after: b.length };
+}

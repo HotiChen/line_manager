@@ -9,7 +9,7 @@ import { dataLoader } from './flow_designer_data_loader.js';
 import FlowNodeAdapter from './flow_node_adapter.js';
 import { ApiClient as api } from '../helper/api.client.js';
 import { setInnerHTML } from '../helper/security.js';
-import { extractKeywordRulesFromFlow, summarizeSegmentedEntryRules, postbackDisplayName, uriDisplayName, planRichMenuWriteBack, formatFlowActionLabel } from '../helper/flow_bridge.js';
+import { extractKeywordRulesFromFlow, summarizeSegmentedEntryRules, postbackDisplayName, uriDisplayName, planRichMenuWriteBack, formatFlowActionLabel, findCurrentRichMenu, richMenuButtonsDiffer } from '../helper/flow_bridge.js';
 
 function escapeHtml(str) {
     if (typeof str !== 'string') return str;
@@ -35,7 +35,7 @@ const FD_ALLOWED = new Set([
     'expandRichmenuButtons', 'expandFlexButtons', 'expandImagemapButtons', 'updateNodeText', 'removeSequenceMessage',
     'updateMessageType', 'updateMessageContent', 'addSequenceMessage', 'updateSequenceDelay', 'updateNodeKeyword',
     'updateNodeMatchType', 'updateNodeDelay', 'updateNodeTagOperation', 'updateNodeTags', 'reloadData',
-    'drawRichmenuButtons', 'drawImagemapAreas', 'startConnectionDrag', 'writeBackRichmenu', 'resetRichmenuFromLine',
+    'drawRichmenuButtons', 'drawImagemapAreas', 'startConnectionDrag', 'writeBackRichmenu', 'resetRichmenuFromLine', 'openRichmenuEditor',
 ]);
 
 function fdArgs(el, event) {
@@ -257,6 +257,14 @@ export class FlowDesigner {
         this.isDraggingConnection = false;
         this.tempConnection = null;
         this.retargeting = null; // 正在改接的連線 id
+
+        // 從 Rich Menu 編輯器切回來時，比對選單有沒有在那邊改過
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible') return;
+            const id = this.selectedNode || this._recheckRichmenuOnReturn;
+            const node = id && this.nodes.find(n => n.id === id);
+            if (node && node.type === NodeTypes.RICHMENU) this.checkRichmenuDrift(node);
+        });
 
         // n8n 風格連接拖拉狀態
         this.connectionDragState = {
@@ -3029,6 +3037,8 @@ export class FlowDesigner {
 
         this.selectedNode = nodeId;
         this.showNodeProperties(nodeId);
+        const picked = this.nodes.find(n => n.id === nodeId);
+        if (picked && picked.type === NodeTypes.RICHMENU) this.checkRichmenuDrift(picked);
     }
 
     /**
@@ -3126,6 +3136,11 @@ export class FlowDesigner {
                     </button>
                 </div>
                 ${node.data.richmenuId ? `
+                <div id="rm-drift-${node.id}" class="mt-2"></div>
+                <button class="btn btn-sm btn-outline-primary w-100 mt-2" title="在新分頁打開 Rich Menu 編輯器並選好這個選單（新增按鈕、換圖、改範圍）"
+                        data-fd-click="openRichmenuEditor" data-fd-args='["${node.id}"]'>
+                    <i class="bi bi-pencil-square"></i> 到編輯器修改（新增按鈕、換圖）
+                </button>
                 <div class="mt-2 d-flex gap-2">
                     <button class="btn btn-sm btn-primary flex-fill" title="把畫布上改接的按鈕寫進 LINE 的 Rich Menu"
                             data-fd-click="writeBackRichmenu" data-fd-args='["${node.id}"]'>
@@ -3453,6 +3468,7 @@ export class FlowDesigner {
                 const node = this.nodes.find(n => n.id === nodeId);
                 if (node) {
                     node.data.richmenuId = details.richMenuId;
+                    node.data.alias = details.alias || '';
                     node.data.name = details.name;
                     node.data.buttons = details.buttons;
                     node.data.imageUrl = details.imageUrl;
@@ -3662,6 +3678,7 @@ export class FlowDesigner {
 
                                         if (details) {
                                             targetNode.data.richmenuId = details.richMenuId;
+                                            targetNode.data.alias = details.alias || '';
                                             targetNode.data.name = details.name;
                                             targetNode.data.buttons = details.buttons;
                                             targetNode.data.imageUrl = details.imageUrl;
@@ -5487,6 +5504,69 @@ export class FlowDesigner {
         return { modalEl, bsModal, body, footer };
     }
 
+    /**
+     * 找出這個選單在 LINE 上目前的版本（編輯器改過會換新 ID）；換了 ID 就把畫布上指向舊 ID 的選單節點一起改過來。
+     * @returns {Promise<{menu: object, richMenuId: string, via: string}|null>}
+     */
+    async resolveLiveRichmenu(node) {
+        const { richmenus, aliases } = await dataLoader.refreshRichmenuState();
+        const live = findCurrentRichMenu({ richMenuId: node.data.richmenuId, alias: node.data.alias, name: node.data.name }, richmenus, aliases);
+        if (live && live.richMenuId !== node.data.richmenuId) {
+            const oldId = node.data.richmenuId;
+            for (const n of this.nodes) {
+                if (n.type === NodeTypes.RICHMENU && n.data.richmenuId === oldId) n.data.richmenuId = live.richMenuId;
+            }
+            this.saveToLocalStorage();
+        }
+        return live;
+    }
+
+    /** 在側欄顯示「LINE 上的選單已在別處改過」 */
+    showRichmenuDrift(node, diff) {
+        const box = document.getElementById(`rm-drift-${node.id}`);
+        if (!box) return;
+        box.replaceChildren();
+        if (!diff || !diff.changed) return;
+        const alert = document.createElement('div');
+        alert.className = 'alert alert-warning small mb-0 py-2';
+        alert.textContent = diff.before !== diff.after
+            ? `LINE 上的這個選單已經改過（按鈕 ${diff.before} → ${diff.after} 個）。請按「重設回目前設定」更新畫布。`
+            : 'LINE 上的這個選單已經改過（按鈕內容不同）。請按「重設回目前設定」更新畫布。';
+        box.appendChild(alert);
+    }
+
+    /** 比對畫布與 LINE 上的選單，不同就在側欄提示（點選選單節點、或從編輯器切回這個分頁時） */
+    async checkRichmenuDrift(node) {
+        if (!node || node.type !== NodeTypes.RICHMENU || !node.data.richmenuId || !Array.isArray(node.data.buttons)) return null;
+        try {
+            const live = await this.resolveLiveRichmenu(node);
+            const diff = live
+                ? richMenuButtonsDiffer(node.data.buttons, live.menu.areas)
+                : { changed: true, before: node.data.buttons.length, after: 0 };
+            if (this.selectedNode === node.id) this.showRichmenuDrift(node, diff);
+            return diff;
+        } catch (err) {
+            console.warn('[checkRichmenuDrift] 無法比對:', err);
+            return null;
+        }
+    }
+
+    /** 在新分頁打開 Rich Menu 編輯器並選好這個選單；回到這個分頁時自動比對有沒有改過 */
+    async openRichmenuEditor(nodeId) {
+        const node = this.nodes.find(n => n.id === nodeId);
+        if (!node || !node.data.richmenuId) return;
+        let id = node.data.richmenuId;
+        try {
+            const live = await this.resolveLiveRichmenu(node);
+            if (live) id = live.richMenuId;
+        } catch { /* 用畫布上的 ID */ }
+        const url = new URL('../index.html', window.location.href);
+        url.searchParams.set('edit', id);
+        url.hash = 'richmenu';
+        window.open(url.toString(), '_blank', 'noopener');
+        this._recheckRichmenuOnReturn = node.id;
+    }
+
     /** 讀 LINE 上的 Rich Menu 別名（寫回時要用最新的） */
     async loadAliases() {
         const data = await api.get('/alias/list');
@@ -5504,7 +5584,17 @@ export class FlowDesigner {
         if (!node || node.type !== NodeTypes.RICHMENU || !node.data.richmenuId) return;
 
         let aliases;
-        try { aliases = await this.loadAliases(); } catch (err) { toast.error('讀取選單別名失敗，請稍後再試'); return; }
+        try {
+            const live = await this.resolveLiveRichmenu(node);
+            if (!live) { toast.error('LINE 上找不到這個選單，請先按「重設回目前設定」或重新選擇選單'); return; }
+            const diff = richMenuButtonsDiffer(node.data.buttons, live.menu.areas);
+            if (live.via !== 'id' || diff.changed) {
+                this.showRichmenuDrift(node, diff);
+                toast.warning('LINE 上的選單已在別處改過，請先按「重設回目前設定」再改接、寫回，以免蓋掉剛才的修改');
+                return;
+            }
+            aliases = dataLoader.cache.aliases || await this.loadAliases();
+        } catch (err) { toast.error('讀取 LINE 上的選單失敗，請稍後再試'); return; }
         const plan = planRichMenuWriteBack({ menuNodeId: node.id, buttons: node.data.buttons, nodes: this.nodes, edges: this.edges, aliases });
         const catalog = dataLoader.cache.productCatalog;
         const { bsModal, body, footer } = this._createDomModal('寫回 Rich Menu', 'bi-cloud-upload text-primary');
@@ -5620,13 +5710,18 @@ export class FlowDesigner {
 
     async _executeResetRichmenu(node) {
         showLoader('讀取目前的 Rich Menu...');
-        let details;
+        let details = null;
+        let live = null;
         try {
-            details = await dataLoader.loadRichmenuDetails(node.data.richmenuId);
+            live = await this.resolveLiveRichmenu(node);
+            if (live) details = await dataLoader.loadRichmenuDetails(live.richMenuId);
         } finally {
             hideLoader();
         }
-        if (!details) { toast.error('讀不到這個 Rich Menu（可能已被刪除或換了 ID）'); return; }
+        if (!live) { toast.error('LINE 上找不到這個選單（可能已刪除，或改了名稱又沒有別名）。請刪掉這個節點後重新選擇選單。'); return; }
+        if (!details) { toast.error('讀取選單內容失敗，請稍後再試'); return; }
+        node.data.alias = details.alias || node.data.alias || '';
+        if (details.imageUrl) node.data.imageUrl = details.imageUrl;
 
         this.pushHistory();
         const outgoing = this.edges.filter(e => e.source === node.id);
