@@ -1,7 +1,7 @@
 # LM-5B：產品通知攝影師（owner notify）
 
 - 狀態：**草案，待 Tim 決定**，2026-11-29
-- 相關：`adr-001-lm-product-boundary.md`、`lm-5a-plan.md`、`bridge-v1.yaml`
+- 相關：`adr-001-lm-product-boundary.md`、`bridge-v1.yaml`
 
 ## 1. 問題
 
