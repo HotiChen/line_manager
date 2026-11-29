@@ -453,7 +453,7 @@ describe('成功路徑', () => {
 
     it('不做變數替換：(@name) 與看似標記的文字原樣送出', async () => {
         await send({ body: 'Hi (@name) <b>x</b> {"type":"text"}' });
-        assert.equal(line.pushCalls[0].body.messages[0].contents.body.contents[1].text, 'Hi (@name) <b>x</b> {"type":"text"}');
+        assert.equal(line.pushCalls[0].body.messages[0].contents.body.contents[2].contents[0].text, 'Hi (@name) <b>x</b> {"type":"text"}');
     });
 
     it('成功後記用量（快取的 pushed 與剩餘各 +1／-1）', async () => {

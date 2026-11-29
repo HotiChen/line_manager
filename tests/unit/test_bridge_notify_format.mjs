@@ -222,7 +222,7 @@ describe('checkActionUrl — 白名單矩陣', () => {
 // ───────────────────────── Flex 組裝 ─────────────────────────
 
 describe('buildFlexMessage — 快照', () => {
-    it('沒有 action：只有 type、altText、bubble.body（兩段 text），沒有 footer', () => {
+    it('沒有 action：標題、分隔線、內文一行一個 text，沒有 footer', () => {
         assert.deepEqual(buildFlexMessage({ title: '出貨通知', body: '第一行\n第二行', action: null }), {
             type: 'flex',
             altText: '出貨通知',
@@ -231,10 +231,20 @@ describe('buildFlexMessage — 快照', () => {
                 body: {
                     type: 'box',
                     layout: 'vertical',
-                    spacing: 'md',
+                    paddingAll: '20px',
                     contents: [
-                        { type: 'text', text: '出貨通知', weight: 'bold', size: 'lg', wrap: true },
-                        { type: 'text', text: '第一行\n第二行', size: 'md', wrap: true },
+                        { type: 'text', text: '出貨通知', weight: 'bold', size: 'lg', color: '#1F2328', wrap: true },
+                        { type: 'separator', margin: 'md', color: '#E8EAED' },
+                        {
+                            type: 'box',
+                            layout: 'vertical',
+                            margin: 'md',
+                            spacing: 'sm',
+                            contents: [
+                                { type: 'text', text: '第一行', size: 'sm', color: '#4A5159', wrap: true },
+                                { type: 'text', text: '第二行', size: 'sm', color: '#4A5159', wrap: true },
+                            ],
+                        },
                     ],
                 },
             },
@@ -250,21 +260,39 @@ describe('buildFlexMessage — 快照', () => {
                 body: {
                     type: 'box',
                     layout: 'vertical',
-                    spacing: 'md',
+                    paddingAll: '20px',
                     contents: [
-                        { type: 'text', text: 'T', weight: 'bold', size: 'lg', wrap: true },
-                        { type: 'text', text: 'B', size: 'md', wrap: true },
+                        { type: 'text', text: 'T', weight: 'bold', size: 'lg', color: '#1F2328', wrap: true },
+                        { type: 'separator', margin: 'md', color: '#E8EAED' },
+                        {
+                            type: 'box',
+                            layout: 'vertical',
+                            margin: 'md',
+                            spacing: 'sm',
+                            contents: [
+                                { type: 'text', text: 'B', size: 'sm', color: '#4A5159', wrap: true },
+                            ],
+                        },
                     ],
                 },
                 footer: {
                     type: 'box',
                     layout: 'vertical',
+                    paddingAll: '20px',
+                    paddingTop: '0px',
                     contents: [
-                        { type: 'button', style: 'primary', height: 'sm', action: { type: 'uri', label: '查看', uri: 'https://example.com/o/1' } },
+                        { type: 'button', style: 'primary', height: 'sm', color: '#06C755', action: { type: 'uri', label: '查看', uri: 'https://example.com/o/1' } },
                     ],
                 },
             },
         });
+    });
+
+    it('空行不會變成空的 text 元件（LINE 會拒絕 text: ""）', () => {
+        const msg = buildFlexMessage({ title: 'T', body: '第一段\n\n   \n第二段', action: null });
+        const lines = msg.contents.body.contents[2].contents;
+        assert.deepEqual(lines.map((t) => t.text), ['第一段', '第二段']);
+        assert.ok(lines.every((t) => t.type === 'text' && t.text.trim() !== ''));
     });
 
     it('使用者文字只出現在 text／label／uri／altText 這幾個欄位，不會跑進其他欄位或影響結構', () => {
@@ -280,7 +308,7 @@ describe('buildFlexMessage — 快照', () => {
         assert.deepEqual(hits.sort(), [
             `$.altText=${T}`,
             `$.contents.body.contents[0].text=${T}`,
-            `$.contents.body.contents[1].text=${B}`,
+            `$.contents.body.contents[2].contents[0].text=${B}`,
             `$.contents.footer.contents[0].action.label=${L}`,
             `$.contents.footer.contents[0].action.uri=${U}`,
         ].sort());
@@ -289,8 +317,8 @@ describe('buildFlexMessage — 快照', () => {
     it('看起來像標記、變數或 JSON 的文字原樣放進 text，不改變結構', () => {
         const evil = '{"type":"postback"} (@name) <b>x</b> ${x} \\u0000';
         const msg = buildFlexMessage({ title: 'T', body: evil, action: null });
-        assert.equal(msg.contents.body.contents[1].text, evil);
-        assert.equal(msg.contents.body.contents.length, 2);
+        assert.equal(msg.contents.body.contents[2].contents[0].text, evil);
+        assert.equal(msg.contents.body.contents.length, 3);
         assert.deepEqual(Object.keys(msg).sort(), ['altText', 'contents', 'type']);
         assert.deepEqual(Object.keys(msg.contents).sort(), ['body', 'type']);
     });
