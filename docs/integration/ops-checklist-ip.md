@@ -101,6 +101,15 @@
 | Imagemap 不能放 postback | **既有問題，已修**（`ca4667f`）。LINE 的 imagemap 只接受 uri／message／clipboard，後台卻讓人選「訊息回傳」，送出時整則訊息會被 LINE 拒收（客人什麼都收不到）。現在後台不再提供；舊資料會顯示「訊息回傳（LINE 不支援，請改選）」不被默默換掉；`normalizeImagemapActions` 送出前濾掉不合法的 action，壞一格不再拖垮整則 |
 | 2026-11-29 深夜部署 | Tim 本機 `npm run deploy`。驗證：七個前端檔 md5 與本機一致、`X-User-Id` 自報身分回 401、`/lm` 回 301、`richmenu-catalog` 回 401（不是 404）。三個新畫面（Quick Reply／Flex 的產品功能下拉、Imagemap 只剩三種動作）Tim 實測都過 |
 
+### 2026-11-29 深夜的第二輪（實測中抓出來的，都已修並部署）
+| 問題 | 原因與修法 |
+|---|---|
+| 關鍵字頁「總觸發／本月／上月」全是 0 | **資料一直都在**（直接讀正式 KV：`222` 當月 6 次）。後端回 `{success, stats}`，前端讀 `json.data` —— 欄位名對不上，整排退回 0。解析抽成 `helper/keyword_stats.js` 並加測試（`de73983`） |
+| 關鍵字編輯視窗的 × 刪不掉；邀請列表「複製 Token」沒反應 | 行內 `onclick` 寫在會經過 `setInnerHTML`（DOMPurify）的 HTML 裡，事件屬性被消毒掉 —— 按鈕畫得出來、按了沒反應、也沒有錯誤。改成 `data-` 屬性 + 委派監聽，並加掃描測試擋住再犯（`6e91afc`） |
+| Rich Menu「修改選項 → 關鍵字」整排顯示 UUID | 名稱的退路順序把 `id` 排在 `keyword` 前面（`2ee45f3`） |
+| 部署了畫面卻沒變，要硬重新整理 | worker 完全沒送 `Cache-Control`；`APP_VERSION` 只管 `pages/*.html`，`helper/*.js` 是靜態 import 沒有版本號。程式與頁面改成 `no-cache`、圖片字型快取一週（`dc60a78`） |
+| 回覆之後的工作（統計、互動次數、升級、自動標籤）包在第二層 `ctx.waitUntil` | 不是上面那個 0 的原因（正式環境確實有跑），但沒有 ctx 時整段會被跳過。改成先送回覆再直接 `await`（`ee14dd0`） |
+
 ### Flow Designer 已知小尾巴（未排程）
 - 節點用 `+` `-` 縮放後線可能對不準（`transform: scale`，`edgeEndpoints` 用 `offsetWidth/Height` 沒乘縮放）。
 - 觸控（手機／平板）不能拖線改接；改接只支援滑鼠。
