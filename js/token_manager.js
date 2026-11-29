@@ -47,6 +47,21 @@ async function loadInvites() {
     const tbody = document.getElementById("token-list-body");
     setInnerHTML(tbody, '<tr><td colspan="6" class="text-center py-4 text-muted">載入中...</td></tr>');
 
+    // 複製按鈕用委派：這些列是經過 setInnerHTML（DOMPurify）產生的，行內 onclick 會被消毒掉
+    if (!tbody.dataset.copyBound) {
+        tbody.dataset.copyBound = '1';
+        tbody.addEventListener('click', async (e) => {
+            const btn = e.target.closest('[data-copy-token]');
+            if (!btn || !tbody.contains(btn)) return;
+            try {
+                await navigator.clipboard.writeText(btn.dataset.copyToken);
+                toast.success('已複製 Token');
+            } catch {
+                toast.error('複製失敗，請手動選取');
+            }
+        });
+    }
+
     try {
         const data = await api.get('/team/invites');
         const invites = data.invites || [];
@@ -80,7 +95,7 @@ async function loadInvites() {
                     <td>${statusBadge}</td>
                     <td class="font-monospace" title="${invite.token}">
                         ${invite.token.substring(0, 8)}...
-                        <button class="btn btn-sm btn-link p-0 ms-1" onclick="navigator.clipboard.writeText('${invite.token}')">
+                        <button class="btn btn-sm btn-link p-0 ms-1" data-copy-token="${invite.token}">
                             <i class="bi bi-clipboard"></i>
                         </button>
                     </td>
