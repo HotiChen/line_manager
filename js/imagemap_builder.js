@@ -484,6 +484,8 @@ export async function pageInit(pageData) {
     let isDrawing = false;
     let startX = 0;
     let startY = 0;
+    // 拖動小於這個距離（圖片座標的像素）就當成「點一下」，不是在畫新框
+    const CLICK_SLOP = 4;
 
     canvas.addEventListener("mousedown", (e) => {
       const rect = canvas.getBoundingClientRect();
@@ -495,7 +497,14 @@ export async function pageInit(pageData) {
     });
 
     canvas.addEventListener("mousemove", (e) => {
-      if (!isDrawing) return;
+      if (!isDrawing) {
+        // 滑過既有區塊時給手指游標，讓「可以點」看得出來
+        const r = canvas.getBoundingClientRect();
+        const hx = Math.floor((e.clientX - r.left) * (canvas.width / r.width));
+        const hy = Math.floor((e.clientY - r.top) * (canvas.height / r.height));
+        canvas.style.cursor = CanvasHelper.findAreaAt(areas, hx, hy) >= 0 ? "pointer" : "crosshair";
+        return;
+      }
       const rect = canvas.getBoundingClientRect();
       const scaleX = canvas.width / rect.width;
       const scaleY = canvas.height / rect.height;
@@ -514,6 +523,23 @@ export async function pageInit(pageData) {
     canvas.addEventListener("mouseup", (e) => {
       if (!isDrawing) return;
       isDrawing = false;
+
+      // 幾乎沒有拖動 = 單純點一下：區塊是畫在 canvas 上的像素，點不到，
+      // 所以自己算點在哪一格，有中就直接開那一格的編輯視窗（和表格的 ✏️ 同一個）。
+      const dragged = previewBox
+        && (Math.abs(previewBox.area.width) > CLICK_SLOP || Math.abs(previewBox.area.height) > CLICK_SLOP);
+      if (!dragged) {
+        previewBox = null;
+        const hit = CanvasHelper.findAreaAt(areas, startX, startY);
+        try {
+          CanvasHelper.redrawCanvasWithAreas(areas);
+        } catch (err) {
+          console.error("[CanvasHelper] ❌ redrawCanvasWithAreas(click) 發生錯誤：", err);
+        }
+        if (hit >= 0) window.editArea(hit);
+        return;
+      }
+
       if (previewBox && previewBox.area.width !== 0 && previewBox.area.height !== 0) {
         const { x, y, width, height } = previewBox.area;
         const normalizedBox = {
