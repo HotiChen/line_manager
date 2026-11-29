@@ -187,4 +187,14 @@ describe('requiresAuthentication — 路由閘門', () => {
             assert.equal(requiresAuthentication(p), false, `${p} 應該維持公開`);
         }
     });
+
+    it('FEAT-012：圖片上傳要認證，圖片本體公開（LINE 自己來抓，不帶身分）', async () => {
+        const requiresAuthentication = await load();
+        assert.equal(requiresAuthentication('/media/upload'), true);
+        assert.equal(requiresAuthentication('/media'), true);
+        assert.equal(requiresAuthentication('/media/f/Ubot/abc.jpg'), false);
+        assert.equal(requiresAuthentication('/media/f/Ubot/abc.jpg/1040'), false);
+        // 只有 /media/f/ 這一條是例外，不要讓別的 /media 路徑跟著公開
+        assert.equal(requiresAuthentication('/media/fake/upload'), true);
+    });
 });

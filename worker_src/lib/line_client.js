@@ -78,9 +78,12 @@ export async function formatReplyMessage(reply, env, userId) {
         }
 
         case 'imagemap': {
-            // 🧩 支援 Imagemap 重導向 (某些開發環境需要)
+            // LINE 會去抓 `baseUrl/<尺寸>`（/1040、/700…）。
+            // FEAT-012 之後我們自己的 /media/f/ 直接處理那些尾碼，不必再繞外部 worker；
+            // 舊的（WordPress 上的）圖片網址給不了那種路徑，所以維持原本的重導向。
             const baseUrl = reply.baseUrl || '';
-            const finalBaseUrl = baseUrl.startsWith('http')
+            const isOwnMedia = baseUrl.includes('/media/f/');
+            const finalBaseUrl = (baseUrl.startsWith('http') && !isOwnMedia)
                 ? "https://pinti-line-imagemap-url-redirect.hotichen.workers.dev/?uri=" + baseUrl.replace(/\.jpg$/, "")
                 : baseUrl;
 

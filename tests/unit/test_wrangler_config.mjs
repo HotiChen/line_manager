@@ -212,3 +212,36 @@ describe('wrangler.jsonc — Bridge 的 D1（BRIDGE_DB）', () => {
         assert.ok(files.includes('0001_bridge_init.sql'));
     });
 });
+
+describe('wrangler.jsonc — 圖片的 R2（MEDIA_BUCKET，FEAT-012）', () => {
+    function r2Of(scope) {
+        const list = scope.r2_buckets || [];
+        const bucket = list.find((b) => b.binding === 'MEDIA_BUCKET');
+        assert.ok(bucket, 'MEDIA_BUCKET binding 不存在');
+        return bucket;
+    }
+
+    it('prod 與 dev 都宣告 MEDIA_BUCKET（env.dev 不繼承頂層）', () => {
+        const cfg = readWranglerConfig();
+        r2Of(cfg);
+        r2Of(cfg.env.dev);
+    });
+
+    it('binding 名稱剛好是 MEDIA_BUCKET，且每個環境只有這一個 R2', () => {
+        const cfg = readWranglerConfig();
+        for (const scope of [cfg, cfg.env.dev]) {
+            assert.deepEqual((scope.r2_buckets || []).map((b) => b.binding), ['MEDIA_BUCKET']);
+        }
+    });
+
+    it('dev 不得指向正式 bucket —— 本機測試會把圖寫進線上訊息用的儲存空間', () => {
+        const cfg = readWranglerConfig();
+        assert.notEqual(r2Of(cfg.env.dev).bucket_name, r2Of(cfg).bucket_name);
+    });
+
+    it('名稱：prod = pinti-line-media、dev = pinti-line-media-dev', () => {
+        const cfg = readWranglerConfig();
+        assert.equal(r2Of(cfg).bucket_name, 'pinti-line-media');
+        assert.equal(r2Of(cfg.env.dev).bucket_name, 'pinti-line-media-dev');
+    });
+});

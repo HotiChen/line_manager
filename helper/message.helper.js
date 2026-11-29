@@ -4,6 +4,7 @@ import { showLoader, hideLoader } from '../js/shared/loader.js';
 import { apiBase } from "../env/config.js";
 import { getAuthHeaders } from "./state.js";
 import { clampActionLabel } from "./action_label.js";
+import { ApiClient } from "./api.client.js";
 import {
   flattenCatalogItems,
   matchActionToCatalogItem,
@@ -248,14 +249,44 @@ export async function saveRemoteMessages(msgType, messages, userId) {
 }
 
 // ☁️ 上傳圖片到 WordPress (接收 base64)
+/** 目前官方帳號的 botId（上傳要用）；一個頁面問一次就好 */
+let cachedUploadBotId = null;
+
+/**
+ * 取得目前操作的 botId，與其他頁面一樣來自 /team/members。
+ *
+ * @returns {Promise<string|null>} botId
+ */
+async function currentBotId() {
+  if (cachedUploadBotId) return cachedUploadBotId;
+  const res = await ApiClient.request("GET", "/team/members", null, { rawResponse: true, showErrorToast: false });
+  if (!res.ok) return null;
+  const team = await res.json();
+  cachedUploadBotId = team && typeof team.botId === "string" && team.botId !== "" ? team.botId : null;
+  return cachedUploadBotId;
+}
+
+/**
+ * 上傳圖片，回傳可以直接放進 LINE 訊息的絕對網址（FEAT-012）。
+ *
+ * 圖片進 LM 自己的 R2，由 `/media/f/<key>` 公開讀取。以前這裡是直接 POST 到 repo 外的
+ * `uploadimage2wordpress`（寫進 WordPress 媒體庫，而且那支沒有認證 —— SEC-008）。
+ * 伺服器不信任這裡送的檔名與型別：key 由它產生、型別看檔頭。
+ *
+ * @param {string} base64 圖片的 base64（可含 data URL 前綴）
+ * @param {string} filename 原始檔名，只作為紀錄用途
+ * @returns {Promise<string>} 圖片網址
+ */
 export async function uploadImage(base64, filename) {
   showLoader('上傳圖片中...');
   try {
-    // This API is external and doesn't use the standard apiClient headers/base_url
-    const response = await fetch("https://uploadimage2wordpress.hotichen.workers.dev/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ base64, filename }),
+    const botId = await currentBotId();
+    if (!botId) throw new Error("找不到目前的官方帳號，請重新整理後再試。");
+
+    const response = await ApiClient.request("POST", "/media/upload", { base64, filename }, {
+      rawResponse: true,
+      showErrorToast: false,
+      customHeaders: { "X-Bot-Id": botId },
     });
 
     if (!response.ok) {

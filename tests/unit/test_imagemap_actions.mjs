@@ -11,7 +11,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { normalizeImagemapActions } from '../../worker_src/lib/line_client.js';
+import { normalizeImagemapActions, formatReplyMessage } from '../../worker_src/lib/line_client.js';
 
 const baseMsg = (actions) => ({
     type: 'imagemap',
@@ -83,5 +83,30 @@ describe('normalizeImagemapActions — 只留 LINE 接受的 action', () => {
         normalizeImagemapActions(msg);
         assert.equal(msg.actions.length, 1);
         assert.equal(msg.actions[0].type, 'postback');
+    });
+});
+
+describe('formatReplyMessage — imagemap 的 baseUrl（FEAT-012）', () => {
+    const reply = (baseUrl) => ({
+        type: 'imagemap',
+        baseUrl,
+        altText: '圖文訊息',
+        baseSize: { width: 1040, height: 1040 },
+        actions: [],
+    });
+
+    it('自己的 /media/f/ 網址原樣送出 —— 尺寸尾碼由 handler/media.js 處理', async () => {
+        const url = 'https://imhoti.tw/lm/media/f/Ubot/abcdef0123456789abcdef0123456789.jpg';
+        assert.equal((await formatReplyMessage(reply(url))).baseUrl, url);
+    });
+
+    it('舊的外部圖片網址維持原本的重導向（WordPress 給不了 baseUrl/<尺寸>）', async () => {
+        const out = await formatReplyMessage(reply('https://imhoti.tw/wp-content/uploads/2026/01/a.jpg'));
+        assert.ok(out.baseUrl.startsWith('https://pinti-line-imagemap-url-redirect.hotichen.workers.dev/?uri='));
+        assert.ok(!out.baseUrl.endsWith('.jpg'), '重導向的目標要去掉副檔名');
+    });
+
+    it('相對路徑不動它', async () => {
+        assert.equal((await formatReplyMessage(reply('/images/a'))).baseUrl, '/images/a');
     });
 });

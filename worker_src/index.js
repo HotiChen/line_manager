@@ -30,6 +30,7 @@ import * as webhookHandlers from "./handler/webhook.js";
 import * as segmentedRichMenuHandlers from "./handler/segmented_richmenu.js";
 import { handleTagQueue } from "./queue/tag_consumer.js";
 import * as TierHandler from "./handler/tier.js";
+import * as mediaHandlers from "./handler/media.js";
 import * as FlowHandler from "./handler/flow.js";
 import { isBridgePath, isBridgeEnabled, handleBridge } from "./bridge/index.js";
 
@@ -78,6 +79,7 @@ export default {
       pathname.startsWith("/tag") ||
       pathname.startsWith("/keyword") ||
       pathname.startsWith("/image") ||
+      pathname.startsWith("/media") ||
       pathname.startsWith("/team") ||
       pathname.startsWith("/user/bot") ||
       pathname.startsWith("/quickreply") ||
@@ -164,6 +166,8 @@ export default {
     }
 
     // 將路由導向對應的模組
+    // FEAT-012：圖片。/media/upload 已經過上面的認證；/media/f/ 是公開讀取（LINE 自己來抓）
+    if (pathname.startsWith("/media")) return mediaHandlers.route(request, env, userId, pathname);
     if (pathname.startsWith("/token")) return tokenHandlers.route(request, env, userId, pathname);
     if (pathname.startsWith("/richmenu/segmented")) return segmentedRichMenuHandlers.route(request, env, userId, pathname);
     if (pathname.startsWith("/richmenu")) return richmenuHandlers.route(request, env, userId, pathname);

@@ -318,6 +318,26 @@ if (validIds.length !== ids.length) {
 }
 ```
 
+### BUG-005 — CI 偶發失敗的那一個測試找到了（限流的時間窗邊界）
+
+**狀態**: 🟡 已定位，未修（2026-11-29）
+**檔案**: [`tests/unit/test_bridge_segments.mjs:219`](tests/unit/test_bridge_segments.mjs)、[`worker_src/middleware/rate_limiter.js:57`](worker_src/middleware/rate_limiter.js)
+
+**問題描述**
+`ops-checklist-ip.md` 記了「CI 偶發 1 個測試失敗，重跑變綠，沒查出是哪一個」。2026-11-29 在本機重現到一次：
+`限流：每條連結每分鐘 60 次，第 61 次 → 429` 這條拿到 **204**（成功）而不是 429。
+
+原因是限流用的是對齊時鐘的 fixed window：`windowIndex = Math.floor(now / (windowSec * 1000))`。
+測試連打 61 次，**只要第 61 次剛好跨過整分鐘**，計數就歸零，於是放行。跑得快所以機率低，但不是零 ——
+正好就是「偶發、重跑變綠」的樣子。
+
+**順帶的真實影響**
+同一個性質在線上也成立：**貼著整分鐘邊界可以在很短的時間內送出 2 倍的量**（上一窗尾巴 60 次 + 下一窗開頭 60 次）。
+
+**兩種修法（擇一，要先決定）**
+- 邊界也看前一窗的計數（真正修掉 2 倍突發），代價是每次請求多一次 KV 讀 —— 與 SCALE-001 的 KV 額度衝突，要先算。
+- 只讓測試不受時鐘影響：`checkBucket` 收一個可注入的 `now`，測試固定時間。線上行為不變，2 倍突發仍在。
+
 ---
 
 ## Scaling
