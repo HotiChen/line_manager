@@ -8,12 +8,15 @@ import { toast } from '../helper/toast.js';
 import { LoadingManager } from './shared/loader.js';
 import { showConfirm } from '../helper/modal.helper.js';
 import { createQuickReplyEditor, getQuickReplyData, parseQuickReplyData } from '../helper/quick-reply.helper.js';
+import { loadProductCatalog, EMPTY_CATALOG } from '../helper/product_action.js';
 import { setInnerHTML } from '../helper/security.js';
 
 // 當前編輯的 Quick Reply
 let currentEditId = null;
 let quickReplyEditor = null;
 let quickReplyList = [];
+// 已連結產品的選單能力目錄（LM-4M）；載不到就是空的，編輯器照舊、只是沒有「產品功能」可選
+let productCatalog = EMPTY_CATALOG;
 
 /**
  * 頁面初始化
@@ -25,6 +28,9 @@ export async function pageInit(pageData) {
     try {
         // 載入已儲存的 Quick Reply 列表
         await loadQuickReplyList();
+
+        // 已連結產品的選單能力目錄（失敗不影響頁面）
+        productCatalog = await loadProductCatalog();
 
         // 初始化事件監聽
         initEventListeners();
@@ -189,7 +195,8 @@ function openEditModal(item) {
 
     quickReplyEditor = createQuickReplyEditor({
         initialItems: item?.items ? parseQuickReplyData({ items: item.items }) : [],
-        onChange: updatePreview
+        onChange: updatePreview,
+        productCatalog
     });
 
     editorContainer.appendChild(quickReplyEditor);

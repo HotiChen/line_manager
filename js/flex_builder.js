@@ -199,6 +199,18 @@ import {
   uploadImage
 } from "../helper/message.helper.js";
 import { systemTemplates } from "./shared/flex_templates.js";
+import {
+  EMPTY_CATALOG,
+  loadProductCatalog,
+  surfaceAllowsProduct,
+  findProductItem,
+  createProductActionPicker,
+} from "../helper/product_action.js";
+
+// 已連結產品的選單能力目錄（LM-4M）。載不到就是空的，「產品功能」選項會被藏起來。
+let productCatalog = EMPTY_CATALOG;
+// 目前在動作面板上選到的產品動作（存檔時用）
+let pickedProductAction = null;
 
 // 顯示通知
 function showNotification(message, type = "info") {
@@ -531,6 +543,9 @@ export async function pageInit(pageData) {
   setUserId(pageData.userId);
   const userId = getUserId();
   window.openFlexElementModal = openEditModal;
+
+  // 已連結產品的選單能力目錄（失敗不影響頁面，只是沒有「產品功能」可選）
+  loadProductCatalog().then((catalog) => { productCatalog = catalog; });
   // ... (existing pageInit code)
 
   // 綁定多重標籤新增按鈕
@@ -852,14 +867,41 @@ export async function pageInit(pageData) {
     });
   }
 
+  // 沒有可選的產品功能時（Bridge 沒開、不是 owner、沒有已連結產品）就把那個選項藏起來
+  function syncProductOptionVisibility() {
+    const option = document.querySelector('#action-type option[value="product"]');
+    if (option) option.hidden = !surfaceAllowsProduct(productCatalog, 'flex');
+  }
+
   // Helper function to update UI based on Action Type
-  function updateActionUI(actionType) {
+  function updateActionUI(actionType, currentAction = null) {
     const tagCard = document.getElementById('tag-management-card');
     const actionProps = document.getElementById('action-properties-container');
     const uriLabel = document.getElementById('action-uri-label');
     const uriInput = document.getElementById('action-uri');
+    const productBox = document.getElementById('action-product-container');
 
     if (!tagCard || !actionProps || !uriLabel || !uriInput) return;
+
+    // 「產品功能」：用選擇器代替 label／URI 兩個欄位，選到的動作存在 pickedProductAction
+    if (productBox) {
+      productBox.classList.toggle('d-none', actionType !== 'product');
+      productBox.replaceChildren();
+    }
+    actionProps.classList.toggle('d-none', actionType === 'product');
+    if (actionType === 'product') {
+      tagCard.classList.remove('opacity-50', 'pe-none');
+      pickedProductAction = null;
+      if (productBox) {
+        productBox.appendChild(createProductActionPicker({
+          catalog: productCatalog,
+          surface: 'flex',
+          action: currentAction,
+          onChange: (resolved) => { pickedProductAction = resolved; },
+        }));
+      }
+      return;
+    }
 
     const isDisabled = actionType === 'none';
 
@@ -1188,6 +1230,14 @@ export async function pageInit(pageData) {
 
           if (actionType === 'none') {
             delete target.action;
+          } else if (actionType === 'product') {
+            // 存的是選擇器算出來的一般 action（postback／uri），不是自訂型別
+            // 按鈕的文字也用選擇器裡那個標籤，不再吃上面 button-panel 的輸入框
+            if (pickedProductAction) {
+              target.action = { ...pickedProductAction };
+            } else {
+              delete target.action;
+            }
           } else {
             const label = document.getElementById('action-label').value;
             const uri = document.getElementById('action-uri').value;
@@ -1572,14 +1622,17 @@ export async function pageInit(pageData) {
     if (hasAction) {
       document.getElementById("action-panel-card")?.classList.remove("d-none");
       const action = target?.action || {};
-      const actionType = action.type || 'none';
+      // 已經是產品功能的動作，重開時要認回來（存進去的是一般的 postback／uri）
+      const isProduct = Boolean(findProductItem(action, productCatalog, 'flex'));
+      const actionType = isProduct ? 'product' : (action.type || 'none');
+      syncProductOptionVisibility();
       document.getElementById('action-type').value = actionType;
       document.getElementById('action-label').value = action.label || (flexType === 'text' ? target?.text : '') || '';
       const uriInput = document.getElementById('action-uri');
       uriInput.value = action.uri || action.text || action.data || '';
 
       // 根據動作類型，設定 UI 初始狀態
-      updateActionUI(actionType);
+      updateActionUI(actionType, action);
     }
 
     const typeDisplay = document.getElementById("modal-type");
