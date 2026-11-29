@@ -1380,6 +1380,22 @@ export class FlowDesigner {
         this.makeDraggable(nodeElement, node);
 
         this.canvasContent.appendChild(nodeElement);
+        // 節點高度在之後才確定（縮圖、Flex 預覽載入完成）→ 重畫相連的線，否則線會停在舊的中點
+        if (typeof ResizeObserver === 'function') {
+            if (!this._nodeResizeObserver) {
+                this._nodeResizeObserver = new ResizeObserver((entries) => {
+                    for (const entry of entries) {
+                        const el = entry.target;
+                        if (!el.isConnected || !this.nodes.some(n => n.id === el.id)) {
+                            this._nodeResizeObserver.unobserve(el);
+                            continue;
+                        }
+                        if (this.edges.some(e => e.source === el.id || e.target === el.id)) this.updateConnectedEdges(el.id);
+                    }
+                });
+            }
+            this._nodeResizeObserver.observe(nodeElement);
+        }
 
         // 特殊處理：Flex Message 渲染
         if (node.type === NodeTypes.MESSAGE_FLEX && node.data.contents) {
