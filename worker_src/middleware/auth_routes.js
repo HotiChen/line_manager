@@ -38,6 +38,8 @@ const PROTECTED_PREFIXES = [
   "/bridge",
   // 前端功能探測（GET /features），LIFF 認證
   "/features",
+  // FEAT-012：圖片上傳（POST /media/upload）。公開的只有 /media/f/ 底下的讀取，見下面的例外。
+  "/media",
 ];
 
 /**
@@ -66,5 +68,8 @@ export function requiresAuthentication(pathname) {
   if (PUBLIC_PATHS.has(pathname)) return false;
   // LM-4C：LIFF 身分頁（/bridge/identity/{botId}）是公開的 HTML，只內嵌 liffId；沒有任何資料操作
   if (pathname.startsWith("/bridge/identity/")) return false;
+  // FEAT-012：圖片本體必須公開 —— LINE 的伺服器會自己來抓，它不會帶任何身分。
+  // handler/media.js 只讓這條路徑讀（GET／HEAD），寫入永遠走要認證的 /media/upload。
+  if (pathname.startsWith("/media/f/")) return false;
   return PROTECTED_PREFIXES.some(prefix => pathname.startsWith(prefix));
 }

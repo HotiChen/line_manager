@@ -54,6 +54,28 @@ export const CanvasHelper = (() => {
       drawRectangles(areas);
     }
   
+    /**
+     * 找出 (x, y) 落在哪一個區塊裡，回傳索引；沒有就 -1。
+     *
+     * 區塊是畫在 canvas 上的像素，不是 DOM 元素，所以點擊要自己做命中判斷。
+     * 由後往前找：畫在後面的蓋在上面，重疊時要拿到看得見的那一個。
+     * 座標是圖片原始座標（呼叫端已經把滑鼠位置換算過）。
+     *
+     * @param {Array<object>} areas 區塊清單
+     * @param {number} x 圖片座標 x
+     * @param {number} y 圖片座標 y
+     * @returns {number} 索引，找不到為 -1
+     */
+    function findAreaAt(areas, x, y) {
+      if (!Array.isArray(areas) || !Number.isFinite(x) || !Number.isFinite(y)) return -1;
+      for (let i = areas.length - 1; i >= 0; i--) {
+        const a = areas[i] && areas[i].area;
+        if (!a) continue;
+        if (x >= a.x && x < a.x + a.width && y >= a.y && y < a.y + a.height) return i;
+      }
+      return -1;
+    }
+
     function isOverlap(a, b) {
       const r1 = a.area;
       const r2 = b.area;
@@ -70,6 +92,7 @@ export const CanvasHelper = (() => {
       clearCanvas,
       drawRectangles,
       redrawCanvasWithAreas,
+      findAreaAt,
       isOverlap
     };
   })();

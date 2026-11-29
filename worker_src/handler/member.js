@@ -166,6 +166,11 @@ export async function handleDeleteMember(request, env, ownerId) {
 
   const store = await openBotStore(env, ownerId);
 
+  const existingProfile = await store.get('member', memberId);
+  if (existingProfile && Array.isArray(existingProfile.tags) && existingProfile.tags.length > 0) {
+    await removeTagsFromEntity(store, 'member', memberId, existingProfile.tags);
+  }
+
   await Promise.all([
     store.del('member', memberId),
     store.del('memberLog', memberId)

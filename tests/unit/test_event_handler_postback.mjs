@@ -116,6 +116,49 @@ describe('lm:reply', () => {
     });
 });
 
+describe('lm:flex', () => {
+    const FLEX_ID = `flex_${OWNER}_1764400000000_abc123xyz`;
+    const bubble = { type: 'bubble', body: { type: 'box', layout: 'vertical', contents: [{ type: 'text', text: '熟茶' }] } };
+    const seedFlex = () => put(BotKeys.flexList(BOT), [
+        { id: 'flex_other_1_zzz', title: 'X', contents: { type: 'bubble' } },
+        { id: FLEX_ID, title: '熟茶介紹', altText: '熟茶介紹', contents: bubble },
+    ]);
+
+    it('id 是 Flex ID 的後段（不含 userId）→ 回那則 Flex，計入回覆統計', async () => {
+        await seedFlex();
+        await postback('lm:flex?id=1764400000000_abc123xyz');
+        assert.equal(replies.length, 1);
+        assert.equal(replies[0].messages.length, 1);
+        assert.equal(replies[0].messages[0].type, 'flex');
+        assert.equal(replies[0].messages[0].altText, '熟茶介紹');
+        assert.deepEqual(replies[0].messages[0].contents, bubble);
+        assert.equal((await read(BotKeys.messageStats(BOT))).total, 1);
+    });
+
+    it('完整 Flex ID 也認得', async () => {
+        await seedFlex();
+        await postback(`lm:flex?id=${encodeURIComponent('flex_other_1_zzz')}`);
+        assert.equal(replies.length, 1);
+    });
+
+    it('找不到 → 不回覆、記稽核（不含 userId 與 id 值）', async () => {
+        await seedFlex();
+        await postback('lm:flex?id=nosuchflex');
+        assert.equal(replies.length, 0);
+        const dump = logs.join('\n');
+        assert.match(dump, /POSTBACK_AUDIT.*lm_flex_not_found/);
+        assert.ok(!dump.includes(USER));
+        assert.ok(!dump.includes('nosuchflex'));
+    });
+
+    it('缺 id → 不回覆、記稽核', async () => {
+        await seedFlex();
+        await postback('lm:flex');
+        assert.equal(replies.length, 0);
+        assert.match(logs.join('\n'), /POSTBACK_AUDIT.*missing_param/);
+    });
+});
+
 describe('lm:menu', () => {
     it('alias 存在 → 把該 Rich Menu 連到這位使用者，不回覆', async () => {
         await postback('lm:menu?tab=wedding');

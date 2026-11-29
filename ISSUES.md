@@ -10,7 +10,8 @@
 
 1. [資安問題（Security）](#security)
 2. [Bug](#bugs)
-3. [待開發功能](#features)
+3. [待開發功能](#features)（含 FEAT-009 成員權限、FEAT-010 危險操作再驗證、FEAT-011 等待動畫）
+4. [人多時才會發生的問題（Scaling）](#scaling)
 
 ---
 
@@ -188,6 +189,33 @@ LIFF_ID (`1653928585-8Kkz0jnz`) 和 KV namespace ID 硬編碼在版控中。
 
 ---
 
+### SEC-008 — [MEDIUM] 圖片上傳端點沒有認證，任何人都能寫進 WordPress 媒體庫
+
+**狀態**: 🔴 待處理（要修的程式不在這個 repo）
+**檔案**: [`helper/message.helper.js:251`](helper/message.helper.js)（呼叫端）、`uploadimage2wordpress` worker（另一個 repo）
+**嚴重度**: Medium
+
+**問題描述**
+Flex 編輯器與 Imagemap 編輯器的「上傳圖片」不經過 LM 自己的 worker，而是把 base64 直接 POST 到
+`https://uploadimage2wordpress.hotichen.workers.dev/`，由那支 worker 寫進 `imhoti.tw` 的 WordPress 媒體庫；
+回傳的網址直接存進訊息 JSON，LINE 之後也是去那個網址抓圖。
+
+這個呼叫**刻意不帶任何認證**（程式碼裡的註解就寫著 "This API is external and doesn't use the standard
+apiClient headers/base_url"），也沒有來源限制。知道那個網址的人不必登入 LM 後台，就能往媒體庫上傳檔案 ——
+塞爆空間、放惡意內容，或是拿它當免費圖床。
+
+**連帶的脆弱點**
+圖片的真實位置在 WordPress，不在 KV／R2 也不在 LINE。那邊的檔案被刪或換網址，**已經發出去的 LINE 訊息就會破圖**。
+另外 LINE 的 imagemap 要求 `baseUrl/<尺寸>` 這種網址，WordPress 給不了，所以 [`worker_src/lib/line_client.js:84`](worker_src/lib/line_client.js)
+又繞過**第二支**外部 worker（`pinti-line-imagemap-url-redirect`）。等於圖片這件事現在靠兩支 repo 外的 worker 撐著。
+
+**修法**
+- 在 `uploadimage2wordpress` worker 加共用密鑰（LM 這邊改成帶 header 呼叫），或限制 `Origin` 只收 `imhoti.tw`
+- 順手加大小與 MIME 檢查、每日上傳上限
+- 要修的程式在另一個 repo，LM 這邊只有呼叫端要跟著改
+
+---
+
 ## Bugs
 
 ### BUG-001 — 登出後 localStorage 未清除（userId 殘留）
@@ -290,6 +318,84 @@ if (validIds.length !== ids.length) {
 }
 ```
 
+### BUG-005 — CI 偶發失敗的那一個測試找到了（限流的時間窗邊界）
+
+**狀態**: 🟡 已定位，未修（2026-11-29）
+**檔案**: [`tests/unit/test_bridge_segments.mjs:219`](tests/unit/test_bridge_segments.mjs)、[`worker_src/middleware/rate_limiter.js:57`](worker_src/middleware/rate_limiter.js)
+
+**問題描述**
+`ops-checklist-ip.md` 記了「CI 偶發 1 個測試失敗，重跑變綠，沒查出是哪一個」。2026-11-29 在本機重現到一次：
+`限流：每條連結每分鐘 60 次，第 61 次 → 429` 這條拿到 **204**（成功）而不是 429。
+
+原因是限流用的是對齊時鐘的 fixed window：`windowIndex = Math.floor(now / (windowSec * 1000))`。
+測試連打 61 次，**只要第 61 次剛好跨過整分鐘**，計數就歸零，於是放行。跑得快所以機率低，但不是零 ——
+正好就是「偶發、重跑變綠」的樣子。
+
+**順帶的真實影響**
+同一個性質在線上也成立：**貼著整分鐘邊界可以在很短的時間內送出 2 倍的量**（上一窗尾巴 60 次 + 下一窗開頭 60 次）。
+
+**另一個也是偶發的**
+`tests/unit/test_bridge_counters_db.mjs` 的 `claimFlag：沒有或已過期才搶到；並行 10 個只有 1 個贏`
+在 2026-11-29 的一次全跑裡也紅過一次，單獨重跑三次都綠。那條靠真的 D1（Miniflare）比時間，
+同樣是時間敏感的測試。所以「偶發紅燈」至少有兩個來源，不是同一條。
+
+**兩種修法（擇一，要先決定）**
+- 邊界也看前一窗的計數（真正修掉 2 倍突發），代價是每次請求多一次 KV 讀 —— 與 SCALE-001 的 KV 額度衝突，要先算。
+- 只讓測試不受時鐘影響：`checkBucket` 收一個可注入的 `now`，測試固定時間。線上行為不變，2 倍突發仍在。
+
+---
+
+## Scaling
+
+人少時沒感覺、人多（使用者或 LINE 好友變多）才會出問題的項目。現在都**不用處理**，只要記得在下列「什麼時候要處理」的情況出現時回來看。
+
+### SCALE-001 — 登入驗證快取會用掉 KV 寫入額度
+
+**狀態**: 🔴 待觀察（2026-11-29 隨 Antigravity 的 `feat(worker,security)` commit 加入）
+**檔案**: [`worker_src/middleware/auth.js`](worker_src/middleware/auth.js)（`verifyLiffToken`、`auth_cache:` 開頭的 KV key）
+
+**白話說明**
+以前後台每個請求都要問 LINE「這個登入是真的嗎？」，現在問過一次會在 KV 記 5 分鐘，期間直接放行。比喻：警衛第一次打電話跟總公司確認門禁卡，之後 5 分鐘內同一張卡不再打電話。
+
+**人多時的問題**
+- 每位**正在使用後台**的人，大約每 5 分鐘寫一次 KV（一小時約 12 次）。
+- Cloudflare **免費方案 KV 每天只能寫 1000 次**（付費方案額度大很多，以 Cloudflare 現行方案為準）。寫入額度是整個帳號共用的，會員資料、標籤等其他功能也在用。
+- 粗估：幾個人每天用一兩小時 → 每天幾十到一兩百次，沒問題。十個人以上整天開著後台 → 可能吃掉幾百次，加上其他功能的寫入就可能超過。
+- 超過額度時，**寫入會失敗**：快取寫不進去只會變慢（程式已處理，不影響登入），但同一個帳號的其他 KV 寫入（存會員、存標籤、存設定）也會一起失敗，這才是真正的問題。
+
+**另一個代價（安全）**
+登入在 LINE 那邊被作廢（登出、手機遺失被撤銷）後，最多還能用 5 分鐘。把人**移出團隊是即時生效**的（權限每次都重新檢查），所以影響很小。
+
+**什麼時候要處理**
+- Cloudflare 後台 KV 用量接近每日上限，或出現寫入失敗的錯誤。
+- 後台使用者超過 10 人，而且還在免費方案。
+
+**可以怎麼處理（擇一）**
+1. 升級 Cloudflare Workers 付費方案（最簡單）。
+2. 把快取時間從 5 分鐘拉長（例如 15 分鐘）→ 寫入少三分之二，但作廢後可用的時間也變長。常數在 `auth.js` 的 `AUTH_CACHE_MAX_TTL_SEC`。
+3. 改用 Cloudflare Cache API 存驗證結果（不算 KV 寫入）。
+
+---
+
+### SCALE-002 — 會員越多，部分頁面讀 KV 的次數越多
+
+**狀態**: 🔴 待觀察
+**檔案**: [`worker_src/handler/member.js`](worker_src/handler/member.js)（`/member/list-full`）、[`worker_src/lib/tier_system.js`](worker_src/lib/tier_system.js)（`getTierStatistics`）
+
+**白話說明**
+主控台、訊息發送頁、等級統計會「把每一位會員的資料都讀一次」。會員（加過 OA 的 LINE 好友）100 人就讀 100 次，5000 人就讀 5000 次。2026-11 的修改已經改成 50 筆一批同時讀，比較快，但**次數沒有變少**。
+
+**人多時的問題**
+- 頁面變慢（會員上千人時明顯）。
+- Cloudflare 單次請求有子請求數與 CPU 時間上限，會員太多時可能直接失敗；免費方案 KV 每天讀取也有上限（以 Cloudflare 現行方案為準）。
+
+**什麼時候要處理**
+- 單一 OA 的好友超過約 1000 人，或主控台／訊息發送頁開始明顯變慢、偶爾載入失敗。
+
+**可以怎麼處理**
+- 維護一份「統計摘要」（各等級人數、總人數），會員變動時順手更新，頁面只讀摘要。
+- 會員清單改成分頁載入，不要一次全抓。
+
 ---
 
 ## Features
@@ -390,6 +496,119 @@ if (validIds.length !== ids.length) {
 
 ---
 
+### FEAT-009 — 團隊成員權限設定（每位成員各自勾選權限）
+
+**狀態**: 🔴 待處理（Tim 2026-11-29：寫成工單，先不做）
+**風險**: 高（授權）。依 `CLAUDE.md`：先進 plan mode、測試先行、授權一律走 `withPermission`。
+
+**為什麼**
+2026-11-29 合併的 Antigravity commit（`feat(worker,security)`）讓受邀成員可以使用 OA 擁有者的 LINE token（`worker_src/lib/token_store.js` 的 `getSharedBotAccessToken`）。目前角色只有 `owner`／`member`，而且只有團隊管理（邀請、移除成員）與刪除會員有檢查角色；Rich Menu、推播、關鍵字、Flex、Imagemap 等 handler **都沒有檢查角色**，所以成員能做擁有者能做的大部分事，包含發推播（花 LINE 額度）。在這張工單完成前，**只邀請完全信任的人當成員**。
+
+**要做的**
+- 每位成員一組權限（存在 `bot:{botId}:permissions` 的成員項目，欄位只增不改；舊資料沒有權限欄位時，`member` 的預設權限要 Tim 決定，建議預設「檢視＋編輯內容」，不含發送）：
+
+| 權限 | 可以做的事 |
+|---|---|
+| `view` | 只能看 |
+| `content` | Rich Menu、關鍵字、Flex、Imagemap、歡迎訊息、對話流程 |
+| `send` | 推播、群發（花額度） |
+| `members` | 會員資料、標籤、等級 |
+| `team` | 邀請、移除成員（只有 owner，不可授予） |
+
+- `withPermission(handler, { perm: 'send' })` 之類的檢查，套到**每一個**會改資料或發送的路由；新增測試逐一走過每個路由（沒有權限 → 403、有權限 → 通過），避免漏掉。
+- 團隊管理頁：成員列表旁可勾選權限（純 DOM，不可新增裸 `innerHTML`）。
+- `getCurrentAccessToken` 共用擁有者 token 的行為保留，但由上面的路由檢查擋住沒有權限的操作。
+
+**驗收**
+- 只有 `view` 的成員按任何「儲存／發送／刪除」都被拒絕，畫面顯示「沒有權限」。
+- 有 `content` 沒有 `send` 的成員可以改 Rich Menu，但不能推播。
+- 擁有者不受影響。
+
+---
+
+### FEAT-010 — 危險操作前再驗證一次（生物辨識／passkey）
+
+**狀態**: 🔴 待處理（Tim 2026-11-29：寫成工單，先不做；建議在 FEAT-009 之後、多人協作開始時再做）
+**風險**: 高（認證）。先進 plan mode。
+
+**為什麼**
+後台用 LINE 登入（LIFF），沒有密碼。手機 LINE 可以自己開「密碼鎖定」（Face ID／指紋），但打開 LINE 之後所有操作都不再驗證。多人協作後，希望「會花錢或刪不回來的操作」前再確認一次是本人。
+
+**要做的**
+- 用 WebAuthn（passkey）：使用者在後台登記一次手機的 Face ID／指紋（`navigator.credentials.create`），之後執行危險操作前呼叫 `navigator.credentials.get` 驗證。
+- 後端：登記與驗證的 challenge 一次性、短效（例如 2 分鐘）；驗證成功後發一個只對「這一個操作」有效的短效憑證，危險路由檢查這個憑證。
+- 套用範圍（建議）：推播與群發、刪除 Rich Menu／關鍵字／會員、移除團隊成員、輪替或刪除 OA token。
+- 沒登記 passkey 的人：第一次執行危險操作時引導登記；LINE 內建瀏覽器若不支援 WebAuthn，改開外部瀏覽器或退回「再輸入一次確認文字」（實作前要先在 iPhone 與 Android 的 LINE 內建瀏覽器實測支援度）。
+
+**驗收**
+- 沒通過驗證時，危險路由一律拒絕（伺服器端檢查，不能只靠前端）。
+- 一次驗證只能用在一個操作，不能重放。
+- iPhone 與 Android 的 LINE 內建瀏覽器實測可用（或有明確的退回方式）。
+
+---
+
+### FEAT-011 — 等產品回覆時顯示「…」載入動畫
+
+**狀態**: 🔴 待處理（Tim 2026-11-29 提出；寫成工單）
+**風險**: 中（動到 Bridge 轉發路徑；LINE userId 不可進 Bridge）
+
+**為什麼**
+客人按 `px:ip:*`（工作室方案、查詢進度）時，LM 要把事件轉給 IP 等它回覆（最多約 2.5 秒，逾時才回備援訊息）。這段時間聊天室沒有任何反應，客人可能以為沒按到、再按一次。LINE 有官方的「…」載入動畫可以填這段空白。
+
+**LINE 的規則**
+- API：`POST https://api.line.me/v2/bot/chat/loading/start`，body `{ chatId: <客人 userId>, loadingSeconds: 5–60（5 的倍數）}`。
+- 只能用在一對一聊天室（群組、多人聊天室不行）；OA 送出下一則訊息時動畫自動消失；不算訊息額度。
+
+**要做的**
+- 只在「真的要轉給產品」時才開動畫：通過資格、去重、限流之後，送出請求之前。不轉發的情況（沒連結、被限流、重送）不開，以免動畫轉 5 秒卻沒有回覆。
+- userId 不進 Bridge：由 `event_handler` 傳一個回呼給 `forwardPostback`（例如 `onForwarding()`），回呼裡才用 userId 呼叫 LINE；Bridge 只負責「何時呼叫」。
+- 與轉發並行、不等待結果（用 `ctx.waitUntil`）；動畫 API 失敗只記 log，不影響回覆。
+- `loadingSeconds` 用 5（轉發上限約 2.5 秒，加備援仍在 5 秒內）。
+- `lm:reply`／`lm:flex`／關鍵字回覆是讀 KV、很快，不需要動畫。
+
+**之後可延伸**（另開工單）
+- IP 自己需要較久的處理（例如產生下載連結）時，經 Bridge 請 LM 開動畫：要新增契約端點（只增不改）。
+
+**驗收**
+- 轉給 IP 的按鈕：手機上先看到「…」，IP 回覆後動畫消失、出現回覆。
+- 群組裡按、沒有連結的產品、被限流、LINE 重送同一事件：都不呼叫動畫 API。
+- 測試確認 userId 不出現在 Bridge 的稽核與 log（`test_import_boundary`、`test_bridge_db_boundary` 仍綠）。
+
+---
+
+### FEAT-012 — 圖片搬到 LM 自己的 R2（收掉兩支 repo 外的 worker）
+
+**狀態**: 🔴 待處理（Tim 2026-11-29 決定要做）
+**風險**: 中（動到已經發出去的訊息所依賴的圖片網址；上傳要鑑權）
+**相關**: SEC-008（上傳端點沒有認證）
+
+**為什麼**
+LINE 的素材是管道側的東西，本來就該住在 LM。現在圖片這件事靠兩支不在這個 repo 的 worker 撐著：
+`uploadimage2wordpress`（寫進 `imhoti.tw` 的 WordPress 媒體庫）、`pinti-line-imagemap-url-redirect`
+（湊出 imagemap 要的 `baseUrl/<尺寸>` 網址，見 [`worker_src/lib/line_client.js:84`](worker_src/lib/line_client.js)）。
+後者的存在就是癥狀：WordPress 給不了 LINE 要的那種網址。換成 R2 之後上傳可以吃現有的 `withAuth`、
+網址永遠不會變（WordPress 改版或刪檔不再讓已發出的訊息破圖）、尺寸尾碼在 worker 裡處理，
+而且 R2 沒有流量出口費 —— 圖片正是會被 LINE 大量重複抓的東西。
+
+**要做的**
+- `wrangler.jsonc` 加 R2 binding，dev 與 prod 各一個 bucket（比照 D1 的作法，`test_wrangler_config` 要擋住兩邊指同一個）。
+- 上傳：LM 自己的 handler，走 `withAuth`；限制大小與 MIME（只收 jpeg／png），檔名由伺服器產生（不信任前端），key 帶 botId。
+- 公開讀取：一條只收 GET 的路由，回正確的 `Content-Type` 與長快取；**同一支處理 imagemap 的 `<key>/<尺寸>`**，
+  讓 `pinti-line-imagemap-url-redirect` 可以退休。
+- 前端 `uploadImage`（[`helper/message.helper.js:251`](helper/message.helper.js)）改打自己家，不再直接 POST 外部 worker。
+- 舊圖**不搬**：WordPress 上的網址繼續有效，只有新上傳進 R2。真要統一再另開工單寫一次性搬運。
+
+**要 Tim 先做的**
+在 Cloudflare 建兩個 R2 bucket（prod／dev），把名字給我填進 `wrangler.jsonc`。
+
+**驗收**
+- 後台上傳一張圖 → 網址是 LM 自己的網域 → LINE 收得到圖。
+- 未登入打上傳端點 → 401（SEC-008 關掉）。
+- imagemap 用新網址送出 → 圖正常顯示，而且 `line_client.js` 不再改寫成那支 redirect worker。
+- 既有訊息裡的 WordPress 舊網址照常顯示。
+
+---
+
 ## 優先執行順序
 
 ```
@@ -404,4 +623,7 @@ if (validIds.length !== ids.length) {
 
 功能開發（依業務優先度排）:
   FEAT-003（確認執行引擎）→ FEAT-002 → FEAT-001 → FEAT-005 → FEAT-004 → FEAT-006
+
+排進來（Tim 2026-11-29）:
+  FEAT-012（圖片搬 R2，一併關掉 SEC-008）→ FEAT-011（等產品回覆的「…」動畫）
 ```

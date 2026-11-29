@@ -24,7 +24,7 @@ Rich Menu 的區塊、Flex 的按鈕、Quick Reply 的按鈕、Imagemap 的區�
 | ① | **網址(URI)→ IP 公開頁** | `https://imhoti.tw/studio/…`(作品集、方案頁) | 在 LINE 內建瀏覽器開 IP 的網頁 | IP | ✅ 現在可用 |
 | ② | **網址(URI)→ 客人專屬頁** | `https://liff.line.me/<LIFF ID>/bridge/identity?p=ip&to=/我的相片路徑`(LIFF ID 由 LM 自動建立) | LM 先確認是哪位客人，再帶到 IP 的客人頁 | LM 驗身分 → IP | ⏳ v1.1 C |
 | ③ | **傳文字(message)** | 一段文字，例如 `營業時間` | 等於客人自己打字 → 觸發 LM 的關鍵字回覆 | LM | ✅ 現在可用 |
-| ④ | **postback `lm:`** | `lm:reply?key=hours`(回關鍵字回覆 `hours` 的內容)、`lm:menu?tab=wedding`(切換選單分頁) | LM 回固定內容；聊天室裡**不會**出現客人「說了一句話」 | LM | ⏳ v1.1 A |
+| ④ | **postback `lm:`** | `lm:reply?key=hours`(回關鍵字回覆 `hours` 的內容)、`lm:menu?tab=wedding`(切換選單分頁)、`lm:flex?id=…`(直接回一則 Flex，不用建關鍵字) | LM 回固定內容；聊天室裡**不會**出現客人「說了一句話」 | LM | ⏳ v1.1 A |
 | ⑤ | **postback `px:ip:`** | `px:ip:plans`、`px:ip:status` | LM 轉給 IP，IP 在 2.5 秒內回答；逾時就回備用的網址按鈕 | IP 回答，LM 送出 | ⏳ v1.1 B |
 | ⑥ | **LINE 內建動作** | 切換 Rich Menu 分頁(richmenuswitch)、選日期時間、開相機或相簿、傳位置、複製文字 | 由 LINE 處理，或產生對應的事件 | 看用途(見 §4) | 依 LINE 支援 |
 

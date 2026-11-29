@@ -289,9 +289,21 @@ export async function handleMessageEvent(event, env, userId, accessToken, ctx, b
     const validMessages = composed.messages;
     let memberProfile = composed.memberProfile;
 
-    // --- [背景任務區] 使用 ctx.waitUntil 異步處理 ---
-    if (ctx && ctx.waitUntil) {
-        ctx.waitUntil((async () => {
+    // 先把回覆送出去：replyToken 很快就過期，統計慢一點沒關係
+    try {
+        logger.info('REPLY', `準備發送 ${validMessages.length} 則訊息到 ${lineUserId}`);
+        await replyWithRetry(event.replyToken, validMessages, accessToken);
+        logger.info('REPLY', `回覆成功發送至 ${lineUserId}`);
+    } catch (error) {
+        logger.error('REPLY', `回覆發送失敗: ${error.message}`, error);
+        throw error;
+    }
+
+    // --- [回覆之後的工作] 直接 await，不要再包一層 ctx.waitUntil ---
+    // webhook 已經把整個事件處理放進 ctx.waitUntil（handler/webhook.js），在那裡面再註冊
+    // 一次不保證會被執行；沒有 ctx 的環境（測試）更是整段被跳過，只印一行「改為同步處理」
+    // 卻什麼都沒做。關鍵字統計、互動次數、等級升級、自動標籤就是這樣靜靜消失的。
+    await (async () => {
             try {
                 // 1. 紀錄互動、檢查升級與自動標籤
                 if (memberProfile && Object.keys(memberProfile).length > 0) {
@@ -345,23 +357,10 @@ export async function handleMessageEvent(event, env, userId, accessToken, ctx, b
                 await incrementKeywordStat(store, match.keyword);
                 await incrementMessageCount(store, 'reply');
             } catch (bgError) {
-                logger.error('BACKGROUND', '背景任務執行失敗', bgError);
+                // 這些都不該影響已經送出去的回覆，所以只記 log
+                logger.error('BACKGROUND', '回覆後的工作執行失敗', bgError);
             }
-        })());
-    } else {
-        // 沒有支援 waitUntil 的環境 (例如本地測試)，同步處理
-        logger.warn('SYSTEM', '環境不支援 waitUntil，改為同步處理背景任務');
-    }
-
-    // 發送回覆 (盡快發送)
-    try {
-        logger.info('REPLY', `準備發送 ${validMessages.length} 則訊息到 ${lineUserId}`);
-        await replyWithRetry(event.replyToken, validMessages, accessToken);
-        logger.info('REPLY', `回覆成功發送至 ${lineUserId}`);
-    } catch (error) {
-        logger.error('REPLY', `回覆發送失敗: ${error.message}`, error);
-        throw error;
-    }
+    })();
 }
 /**
  * 處理 Follow 事件
@@ -490,6 +489,32 @@ async function handleLmReply(route, { event, env, userId, store, lineUserId, acc
     await incrementMessageCount(store, 'reply');
 }
 
+/**
+ * lm:flex?id=<ref> → 直接回一則已存的 Flex（Flow Designer「按鈕 → 這則 Flex」寫回 Rich Menu 用）。
+ * ref 是 Flex ID 的後段（`<時間>_<亂數>`，不含建立者的 userId），完整 ID 也接受。
+ * 和 lm:reply 一樣走組訊息（變數替換）；不建關鍵字，客人打字不會觸發。
+ */
+async function handleLmFlex(route, { event, env, userId, store, lineUserId, accessToken }) {
+    const ref = route.params.id;
+    if (!ref) return auditPostback('missing_param', route);
+
+    const flexList = await store.getOr('flexList', []);
+    const found = Array.isArray(flexList)
+        ? flexList.find(f => f && typeof f.id === 'string' && (f.id === ref || f.id.endsWith(`_${ref}`)))
+        : null;
+    if (!found || !found.contents) return auditPostback('lm_flex_not_found', route);
+
+    const match = {
+        keyword: '',
+        replies: [{ type: 'flex', contents: found.contents, altText: found.altText || found.title || undefined }],
+    };
+    const composed = await composeKeywordReply(match, { env, userId, store, lineUserId, accessToken });
+    if (!composed) return auditPostback('lm_flex_empty', route);
+
+    await replyWithRetry(event.replyToken, composed.messages, accessToken);
+    await incrementMessageCount(store, 'reply');
+}
+
 /** lm:menu?tab=<alias> → 用 Rich Menu alias 切換這位使用者的選單；不回覆 */
 async function handleLmMenu(route, { lineUserId, accessToken }) {
     const tab = route.params.tab;
@@ -522,6 +547,7 @@ export async function handlePostbackEvent(event, env, userId, accessToken, ctx, 
                 const deps = { event, env, userId, store, lineUserId, accessToken };
                 if (route.action === 'reply') return await handleLmReply(route, deps);
                 if (route.action === 'menu') return await handleLmMenu(route, deps);
+                if (route.action === 'flex') return await handleLmFlex(route, deps);
                 return auditPostback('lm_unknown_action', route);
             }
             case 'px': {

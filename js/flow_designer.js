@@ -9,12 +9,96 @@ import { dataLoader } from './flow_designer_data_loader.js';
 import FlowNodeAdapter from './flow_node_adapter.js';
 import { ApiClient as api } from '../helper/api.client.js';
 import { setInnerHTML } from '../helper/security.js';
+import { extractKeywordRulesFromFlow, summarizeSegmentedEntryRules, postbackDisplayName, uriDisplayName, planRichMenuWriteBack, formatFlowActionLabel, findCurrentRichMenu, richMenuButtonsDiffer } from '../helper/flow_bridge.js';
 
 function escapeHtml(str) {
     if (typeof str !== 'string') return str;
     const div = document.createElement('div');
     div.textContent = str;
     return div.innerHTML;
+}
+
+
+/**
+ * 事件轉接器（2026-11-29）
+ *
+ * 節點與屬性面板的 HTML 都經過 setInnerHTML（DOMPurify），它會刪掉所有 onclick／onchange／oninput／onload，
+ * 也會刪掉 blob: 圖片網址 —— 所以按鈕全部失效、Richmenu 圖片出不來。這裡不放寬過濾，改成：
+ *   data-fd-click／data-fd-change／data-fd-input／data-fd-mousedown = 方法名稱（只允許下面白名單）
+ *   data-fd-args = JSON 陣列；"$value" 代入元素的值，"$event" 代入事件，"$node:<id>" 代入節點物件
+ *   data-fd-target="dataLoader" 呼叫 dataLoader（預設 flowDesigner）
+ *   data-fd-stop = 點擊時不往上傳（避免觸發節點選取）
+ * 圖片：data-fd-src 在過濾後才設定（只接受 blob: 與 https:），data-fd-load 在載入完成後呼叫。
+ */
+const FD_ALLOWED = new Set([
+    'zoomNode', 'hideSearch', 'deleteNode', 'selectRichmenu', 'selectFlex', 'selectImagemap', 'selectKeyword',
+    'expandRichmenuButtons', 'expandFlexButtons', 'expandImagemapButtons', 'updateNodeText', 'removeSequenceMessage',
+    'updateMessageType', 'updateMessageContent', 'addSequenceMessage', 'updateSequenceDelay', 'updateNodeKeyword',
+    'updateNodeMatchType', 'updateNodeDelay', 'updateNodeTagOperation', 'updateNodeTags', 'reloadData',
+    'drawRichmenuButtons', 'drawImagemapAreas', 'startConnectionDrag', 'writeBackRichmenu', 'resetRichmenuFromLine', 'openRichmenuEditor',
+]);
+
+function fdArgs(el, event) {
+    let args = [];
+    try { args = JSON.parse(el.dataset.fdArgs || '[]'); } catch { args = []; }
+    if (!Array.isArray(args)) return [];
+    return args.map((a) => {
+        if (a === '$value') return el.value;
+        if (a === '$event') return event;
+        if (typeof a === 'string' && a.startsWith('$node:')) {
+            return window.flowDesigner ? window.flowDesigner.nodes.find((n) => n.id === a.slice(6)) : undefined;
+        }
+        return a;
+    });
+}
+
+function fdInvoke(el, method, event) {
+    if (!method || !FD_ALLOWED.has(method)) return;
+    const target = el.dataset.fdTarget === 'dataLoader' ? window.dataLoader : window.flowDesigner;
+    if (target && typeof target[method] === 'function') target[method](...fdArgs(el, event));
+}
+
+export function installFlowEventBridge(doc = document) {
+    if (doc.__fdBridgeInstalled) return;
+    doc.__fdBridgeInstalled = true;
+    // capture：data-fd-stop 要在節點自己的 onclick（選取節點）之前攔下
+    doc.addEventListener('click', (e) => {
+        const el = e.target.closest && e.target.closest('[data-fd-click]');
+        if (!el) return;
+        if (el.dataset.fdStop) e.stopPropagation();
+        fdInvoke(el, el.dataset.fdClick, e);
+    }, true);
+    // 輸出點拉線：capture，要在節點的拖動（makeDraggable）之前攔下
+    doc.addEventListener('mousedown', (e) => {
+        const el = e.target.closest && e.target.closest('[data-fd-mousedown]');
+        if (!el) return;
+        if (el.dataset.fdStop) e.stopPropagation();
+        fdInvoke(el, el.dataset.fdMousedown, e);
+    }, true);
+    doc.addEventListener('change', (e) => {
+        const el = e.target.closest && e.target.closest('[data-fd-change]');
+        if (el) fdInvoke(el, el.dataset.fdChange);
+    });
+    doc.addEventListener('input', (e) => {
+        const el = e.target.closest && e.target.closest('[data-fd-input]');
+        if (el) fdInvoke(el, el.dataset.fdInput);
+    });
+}
+
+export function wireSanitizedImages(root) {
+    root.querySelectorAll('img[data-fd-src]').forEach((img) => {
+        const url = img.dataset.fdSrc || '';
+        if (img.dataset.fdLoad) {
+            img.addEventListener('load', () => fdInvoke(img, img.dataset.fdLoad), { once: true });
+        }
+        if (img.dataset.fdFallback) {
+            img.addEventListener('error', () => {
+                img.style.display = 'none';
+                if (img.nextElementSibling) img.nextElementSibling.style.display = 'block';
+            }, { once: true });
+        }
+        if (/^(blob:|https:)/.test(url)) img.src = url;
+    });
 }
 
 /**
@@ -149,6 +233,9 @@ export const NodeTypeConfig = {
  * 流程設計器類別
  */
 export class FlowDesigner {
+    /** 改接把手離箭頭尖端的距離（px） */
+    static RETARGET_HANDLE_OFFSET = 16;
+
     constructor(containerId) {
         this.isDirty = false;
         this._autoSaveTimer = null;
@@ -169,6 +256,15 @@ export class FlowDesigner {
         this.connectionStart = null;
         this.isDraggingConnection = false;
         this.tempConnection = null;
+        this.retargeting = null; // 正在改接的連線 id
+
+        // 從 Rich Menu 編輯器切回來時，比對選單有沒有在那邊改過
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible') return;
+            const id = this.selectedNode || this._recheckRichmenuOnReturn;
+            const node = id && this.nodes.find(n => n.id === id);
+            if (node && node.type === NodeTypes.RICHMENU) this.checkRichmenuDrift(node);
+        });
 
         // n8n 風格連接拖拉狀態
         this.connectionDragState = {
@@ -1076,10 +1172,10 @@ export class FlowDesigner {
                     <span style="font-weight: bold;">${node.data.label || node.data.name || node.config.label}</span>
                 </div>
                 <div class="node-zoom-controls" style="display: flex; gap: 4px;">
-                    <button onclick="flowDesigner.zoomNode('${node.id}', 0.1); event.stopPropagation();" 
+                    <button data-fd-click="zoomNode" data-fd-args='["${node.id}",0.1]' data-fd-stop="1" 
                             style="width: 20px; height: 20px; border: none; background: #ecf0f1; border-radius: 3px; cursor: pointer; font-size: 12px; line-height: 1;"
                             title="放大">+</button>
-                    <button onclick="flowDesigner.zoomNode('${node.id}', -0.1); event.stopPropagation();" 
+                    <button data-fd-click="zoomNode" data-fd-args='["${node.id}",-0.1]' data-fd-stop="1" 
                             style="width: 20px; height: 20px; border: none; background: #ecf0f1; border-radius: 3px; cursor: pointer; font-size: 12px; line-height: 1;"
                             title="縮小">-</button>
                 </div>
@@ -1091,10 +1187,10 @@ export class FlowDesigner {
             const imageContainerId = `richmenu-img-${node.id}`;
             innerHTML += `
                 <div style="margin-bottom: 8px; position: relative;" id="${imageContainerId}">
-                    <img src="${node.data.imageUrl}" 
+                    <img data-fd-src="${node.data.imageUrl}"
                          style="width: 100%; height: auto; border-radius: 4px; border: 1px solid #ddd; display: block;"
                          alt="${node.data.name}"
-                         onload="flowDesigner.drawRichmenuButtons('${node.id}', '${imageContainerId}')">
+                         data-fd-load="drawRichmenuButtons" data-fd-args='["${node.id}","${imageContainerId}"]'>
                 </div>
                 <div style="font-size: 11px; color: #666; margin-bottom: 4px;">
                     <strong>${node.data.name}</strong>
@@ -1121,7 +1217,7 @@ export class FlowDesigner {
                 <div class="node-output-point"
                      data-node-id="${node.id}"
                      data-output="default"
-                     onmousedown="event.stopPropagation(); flowDesigner.startConnectionDrag('${node.id}', 'output', event, 'default');"
+                     data-fd-mousedown="startConnectionDrag" data-fd-args='["${node.id}","output","$event","default"]' data-fd-stop="1"
                      style="position: absolute; right: -8px; top: 50%; transform: translateY(-50%);
                             width: 16px; height: 16px; background: ${node.config.color};
                             border: 2px solid white; border-radius: 50%; cursor: crosshair;
@@ -1136,11 +1232,10 @@ export class FlowDesigner {
 
             innerHTML += `
                 <div style="margin-bottom: 8px; position: relative;" id="${imageContainerId}">
-                    <img src="${imagemapImageUrl}" 
+                    <img data-fd-src="${imagemapImageUrl}"
                          style="width: 100%; height: auto; border-radius: 4px; border: 1px solid #ddd; display: block; max-width: 280px;"
                          alt="${node.data.altText || node.data.title || 'Imagemap'}"
-                         onload="flowDesigner.drawImagemapAreas('${node.id}', '${imageContainerId}')"
-                         onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">
+                         data-fd-load="drawImagemapAreas" data-fd-args='["${node.id}","${imageContainerId}"]' data-fd-fallback="1">
                     <div style="display: none; padding: 20px; background: #f8f9fa; border-radius: 4px; text-align: center; color: #6c757d;">
                         <i class="bi bi-image" style="font-size: 24px;"></i>
                         <div style="font-size: 11px; margin-top: 8px;">圖片載入失敗</div>
@@ -1161,7 +1256,7 @@ export class FlowDesigner {
                 <div class="node-output-point"
                      data-node-id="${node.id}"
                      data-output="default"
-                     onmousedown="event.stopPropagation(); flowDesigner.startConnectionDrag('${node.id}', 'output', event, 'default');"
+                     data-fd-mousedown="startConnectionDrag" data-fd-args='["${node.id}","output","$event","default"]' data-fd-stop="1"
                      style="position: absolute; right: -8px; top: 50%; transform: translateY(-50%);
                             width: 16px; height: 16px; background: ${node.config.color};
                             border: 2px solid white; border-radius: 50%; cursor: crosshair;
@@ -1183,7 +1278,7 @@ export class FlowDesigner {
                     <div class="node-output-point"
                          data-node-id="${node.id}"
                          data-output="default"
-                         onmousedown="event.stopPropagation(); flowDesigner.startConnectionDrag('${node.id}', 'output', event, 'default');"
+                         data-fd-mousedown="startConnectionDrag" data-fd-args='["${node.id}","output","$event","default"]' data-fd-stop="1"
                          style="position: absolute; right: -8px; top: 50%; transform: translateY(-50%);
                                 width: 16px; height: 16px; background: ${node.config.color};
                                 border: 2px solid white; border-radius: 50%; cursor: crosshair;
@@ -1195,6 +1290,7 @@ export class FlowDesigner {
         }
 
         setInnerHTML(nodeElement, innerHTML);
+        wireSanitizedImages(nodeElement);
 
         // 點擊選中
         nodeElement.onclick = (e) => {
@@ -1292,6 +1388,22 @@ export class FlowDesigner {
         this.makeDraggable(nodeElement, node);
 
         this.canvasContent.appendChild(nodeElement);
+        // 節點高度在之後才確定（縮圖、Flex 預覽載入完成）→ 重畫相連的線，否則線會停在舊的中點
+        if (typeof ResizeObserver === 'function') {
+            if (!this._nodeResizeObserver) {
+                this._nodeResizeObserver = new ResizeObserver((entries) => {
+                    for (const entry of entries) {
+                        const el = entry.target;
+                        if (!el.isConnected || !this.nodes.some(n => n.id === el.id)) {
+                            this._nodeResizeObserver.unobserve(el);
+                            continue;
+                        }
+                        if (this.edges.some(e => e.source === el.id || e.target === el.id)) this.updateConnectedEdges(el.id);
+                    }
+                });
+            }
+            this._nodeResizeObserver.observe(nodeElement);
+        }
 
         // 特殊處理：Flex Message 渲染
         if (node.type === NodeTypes.MESSAGE_FLEX && node.data.contents) {
@@ -1559,15 +1671,14 @@ export class FlowDesigner {
             return;
         }
 
-        this.pushHistory();
-
-        // 檢查是否會形成循環
-        if (this.wouldCreateCycle(sourceId, targetId)) {
+        // 檢查是否會形成循環（選單之間互相切換是正常的來回，不算）
+        if (!this.isMenuNavigationEdge(sourceId, targetId) && this.wouldCreateCycle(sourceId, targetId)) {
             console.warn(`[createEdge] 會形成循環`);
             toast.error('無法創建循環連線');
             return;
         }
 
+        this.pushHistory();
         const edgeId = `edge_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
         const edge = {
             id: edgeId,
@@ -1613,17 +1724,10 @@ export class FlowDesigner {
             return;
         }
 
-        // 獲取節點尺寸
-        const sourceWidth = sourceElement.offsetWidth;
-        const sourceHeight = sourceElement.offsetHeight;
-        const targetWidth = targetElement.offsetWidth;
-        const targetHeight = targetElement.offsetHeight;
-
-        // 直接使用節點的 position 屬性（最簡單可靠的方式）
-        const startX = (sourceNode.position?.x ?? 0) + sourceWidth;  // 右側
-        const startY = (sourceNode.position?.y ?? 0) + sourceHeight / 2;  // 中央
-        const endX = targetNode.position?.x ?? 0;  // 左側
-        const endY = (targetNode.position?.y ?? 0) + targetHeight / 2;  // 中央
+        // 舊版會在第一次畫線時自動把「中點」存成絕對座標的 controlPoint；節點一移動，線就被拉向舊位置變形。
+        // 改為只保存使用者真的拖過的彎曲（edge.bend：相對於中點的偏移），舊的 controlPoint 一律忽略。
+        if (edge.controlPoint) delete edge.controlPoint;
+        const { startX, startY, endX, endY } = this.edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement);
 
 
         // 根據目標節點類型決定連接線顏色
@@ -1648,7 +1752,7 @@ export class FlowDesigner {
         // 創建路徑
         const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         path.id = edge.id;
-        path.setAttribute('d', this.createCurvePath(startX, startY, endX, endY));
+        path.setAttribute('d', this.createCurvePath(startX, startY, endX, endY, this.bendPoint(edge, startX, startY, endX, endY)));
         path.setAttribute('stroke', strokeColor);
         path.setAttribute('stroke-width', '2');
         path.setAttribute('fill', 'none');
@@ -1689,15 +1793,10 @@ export class FlowDesigner {
         const midX = (startX + endX) / 2;
         const midY = (startY + endY) / 2;
 
-        // 如果 edge 已有保存的控制點，使用它
-        if (edge.controlPoint) {
-            controlPoint.setAttribute('cx', edge.controlPoint.x);
-            controlPoint.setAttribute('cy', edge.controlPoint.y);
-        } else {
-            controlPoint.setAttribute('cx', midX);
-            controlPoint.setAttribute('cy', midY);
-            edge.controlPoint = { x: midX, y: midY };
-        }
+        // 控制點畫在中點＋使用者的彎曲偏移；沒拖過就在中點（不寫回 edge）
+        const handle = this.bendPoint(edge, startX, startY, endX, endY) || { x: midX, y: midY };
+        controlPoint.setAttribute('cx', handle.x);
+        controlPoint.setAttribute('cy', handle.y);
 
         controlPoint.setAttribute('r', '8');
         controlPoint.setAttribute('fill', sourceNode.config.color);
@@ -1717,11 +1816,34 @@ export class FlowDesigner {
         // 再插入路徑（在上層）
         this.svgLayer.appendChild(path);
 
+        // 終點把手：拖到別的節點上 → 改接到那個節點（來源不變）
+        const retargetHandle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        // 放在箭頭前一點（節點蓋在連線圖層上方，放在終點正上會點不到）
+        retargetHandle.setAttribute('cx', endX - FlowDesigner.RETARGET_HANDLE_OFFSET);
+        retargetHandle.setAttribute('cy', endY);
+        retargetHandle.setAttribute('r', '7');
+        retargetHandle.setAttribute('fill', 'white');
+        retargetHandle.setAttribute('stroke', '#e74c3c');
+        retargetHandle.setAttribute('stroke-width', '2');
+        retargetHandle.setAttribute('class', 'edge-retarget-handle');
+        retargetHandle.setAttribute('data-edge-retarget', edge.id);
+        retargetHandle.style.cursor = 'grab';
+        retargetHandle.style.opacity = '0';
+        retargetHandle.style.pointerEvents = 'all';
+        const titleEl = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+        titleEl.textContent = '拖到其他節點即可改接';
+        retargetHandle.appendChild(titleEl);
+        retargetHandle.addEventListener('mouseenter', () => { retargetHandle.style.opacity = '1'; });
+        retargetHandle.addEventListener('mouseleave', () => { if (!this.retargeting) retargetHandle.style.opacity = '0'; });
+        retargetHandle.addEventListener('mousedown', (e) => this.startEdgeRetarget(edge, e));
+        this.svgLayer.appendChild(retargetHandle);
+
         // 滑鼠懸停時顯示控制點
         path.onmouseenter = () => {
             path.setAttribute('stroke-width', '3');
             path.setAttribute('stroke', '#e74c3c');
             controlPoint.style.opacity = '0.8';
+            retargetHandle.style.opacity = '1';
         };
         path.onmouseleave = () => {
             path.setAttribute('stroke-width', '2');
@@ -1729,8 +1851,108 @@ export class FlowDesigner {
             if (!controlPoint.dataset.dragging) {
                 controlPoint.style.opacity = '0';
             }
+            if (!this.retargeting) retargetHandle.style.opacity = '0';
         };
 
+    }
+
+    /**
+     * 拖連線的終點把手到另一個節點 → 改接（來源與按鈕不變，彎曲重設）。
+     * 放在空白處或原節點 = 取消，線維持原樣。
+     */
+    startEdgeRetarget(edge, e) {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const ends = this.edgeEndpointsById(edge);
+        if (!ends || !this.svgLayer) return;
+        this.retargeting = edge.id;
+
+        const pathEl = document.getElementById(edge.id);
+        if (pathEl) pathEl.style.opacity = '0.25';
+        const temp = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        temp.setAttribute('stroke', '#e74c3c');
+        temp.setAttribute('stroke-width', '2');
+        temp.setAttribute('fill', 'none');
+        temp.setAttribute('stroke-dasharray', '5,5');
+        temp.style.pointerEvents = 'none';
+        this.svgLayer.appendChild(temp);
+        document.body.style.cursor = 'grabbing';
+
+        let hovered = null;
+        const nodeAt = (ev) => {
+            for (const el of document.elementsFromPoint(ev.clientX, ev.clientY)) {
+                const n = el.closest && el.closest('.flow-node');
+                if (n) return n;
+            }
+            return null;
+        };
+        const setHover = (el) => {
+            if (hovered === el) return;
+            if (hovered) hovered.style.outline = '';
+            hovered = el;
+            if (hovered) hovered.style.outline = '3px dashed #e74c3c';
+        };
+        const toCanvas = (ev) => {
+            const r = this.canvasContent.getBoundingClientRect();
+            const z = this.canvasZoom || 1;
+            return { x: (ev.clientX - r.left) / z, y: (ev.clientY - r.top) / z };
+        };
+        const onMove = (ev) => {
+            const p = toCanvas(ev);
+            temp.setAttribute('d', this.createCurvePath(ends.startX, ends.startY, p.x, p.y));
+            const n = nodeAt(ev);
+            setHover(n && n.id !== edge.source && n.id !== edge.target ? n : null);
+        };
+        const onUp = (ev) => {
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+            setHover(null);
+            temp.remove();
+            if (pathEl) pathEl.style.opacity = '';
+            document.body.style.cursor = 'default';
+            this.retargeting = null;
+            const n = nodeAt(ev);
+            if (n) this.retargetEdge(edge.id, n.id);
+        };
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+        onMove(e);
+    }
+
+    /** 把連線改接到另一個目標節點；成功回 true。 */
+    retargetEdge(edgeId, newTargetId) {
+        const edge = this.edges.find(x => x.id === edgeId);
+        if (!edge || newTargetId === edge.target || newTargetId === edge.source) return false;
+        if (!this.nodes.some(n => n.id === newTargetId)) return false;
+        if (this.edges.some(x => x.id !== edgeId && x.source === edge.source && x.sourceHandle === edge.sourceHandle && x.target === newTargetId)) {
+            toast.warning('該連線已存在');
+            return false;
+        }
+        if (!this.isMenuNavigationEdge(edge.source, newTargetId) && this.wouldCreateCycle(edge.source, newTargetId)) {
+            toast.error('無法創建循環連線');
+            return false;
+        }
+        this.pushHistory();
+        edge.target = newTargetId;
+        delete edge.bend;
+        if (edge._abortController) edge._abortController.abort();
+        for (const el of this.svgLayer.querySelectorAll(`[id="${edgeId}"], circle[data-edge-id="${edgeId}"], circle[data-edge-retarget="${edgeId}"]`)) el.remove();
+        this.renderEdge(edge);
+        this.updateMinimap();
+        this.saveToLocalStorage();
+        if (this.selectedNode === edge.source) this.showNodeProperties(edge.source);
+
+        const source = this.nodes.find(n => n.id === edge.source);
+        const fromMenu = source && [NodeTypes.RICHMENU, NodeTypes.MESSAGE_FLEX, NodeTypes.MESSAGE_IMAGEMAP].includes(source.type);
+        if (fromMenu) {
+            toast.warning(source.type === NodeTypes.RICHMENU
+                ? '已改接（還沒寫進 LINE）。點 Rich Menu 節點 →「寫回 Rich Menu」才會生效。'
+                : '已改接（只改畫布）。實際的按鈕動作沒有變，要改請到該訊息的編輯頁。');
+        } else {
+            toast.success('已改接');
+        }
+        return true;
     }
 
     /**
@@ -1768,8 +1990,11 @@ export class FlowDesigner {
             controlPoint.setAttribute('cx', newX);
             controlPoint.setAttribute('cy', newY);
 
-            // 更新連接線路徑
-            edge.controlPoint = { x: newX, y: newY };
+            // 更新連接線路徑：彎曲存成「相對於目前中點」的偏移，節點移動時會跟著走
+            const ends = this.edgeEndpointsById(edge);
+            if (ends) {
+                edge.bend = { dx: newX - (ends.startX + ends.endX) / 2, dy: newY - (ends.startY + ends.endY) / 2 };
+            }
             const newPath = this.calculateEdgePath(edge);
             if (newPath) {
                 path.setAttribute('d', newPath);
@@ -1824,9 +2049,11 @@ export class FlowDesigner {
         const pathElement = document.getElementById(edgeId);
         if (pathElement) pathElement.remove();
 
-        // 同時刪除控制點
+        // 同時刪除控制點與終點把手
         const controlPoint = this.svgLayer.querySelector(`circle[data-edge-id="${edgeId}"]`);
         if (controlPoint) controlPoint.remove();
+        const retargetHandle = this.svgLayer.querySelector(`circle[data-edge-retarget="${edgeId}"]`);
+        if (retargetHandle) retargetHandle.remove();
 
         this.updateMinimap();
         this.saveToLocalStorage();
@@ -2055,7 +2282,7 @@ export class FlowDesigner {
                 <i class="bi bi-search" style="color:#666;"></i>
                 <input type="text" id="flow-search-input" placeholder="搜尋節點名稱、類型…"
                     style="flex:1; border:none; outline:none; font-size:15px;">
-                <button onclick="flowDesigner.hideSearch()"
+                <button data-fd-click="hideSearch"
                     style="border:none; background:none; cursor:pointer; color:#aaa; font-size:16px;">✕</button>
             </div>
             <div id="flow-search-results" style="max-height:280px; overflow-y:auto;"></div>
@@ -2242,6 +2469,16 @@ export class FlowDesigner {
     /**
      * 檢查是否會形成循環
      */
+    /**
+     * Rich Menu 的按鈕線、以及「切換選單 → 目標選單」的線：選單 A ⇄ B 互相切換本來就是一個圈，不擋。
+     * （畫布不會照連線自動執行，發佈關鍵字也只看關鍵字直接連到的回覆，有圈不會跑不完。）
+     */
+    isMenuNavigationEdge(sourceId, targetId) {
+        const src = this.nodes.find(n => n.id === sourceId);
+        const tgt = this.nodes.find(n => n.id === targetId);
+        return (src && src.type === NodeTypes.RICHMENU) || (tgt && tgt.type === NodeTypes.RICHMENU);
+    }
+
     wouldCreateCycle(sourceId, targetId) {
         // 簡單的循環檢測：檢查從 target 是否能到達 source
         const visited = new Set();
@@ -2711,6 +2948,19 @@ export class FlowDesigner {
                 const newPath = this.calculateEdgePath(edge);
                 if (newPath) {
                     pathElement.setAttribute('d', newPath);
+                    const ends = this.edgeEndpointsById(edge);
+                    const handleEl = this.svgLayer && this.svgLayer.querySelector(`circle[data-edge-id="${edge.id}"]`);
+                    if (ends && handleEl) {
+                        const h = this.bendPoint(edge, ends.startX, ends.startY, ends.endX, ends.endY)
+                            || { x: (ends.startX + ends.endX) / 2, y: (ends.startY + ends.endY) / 2 };
+                        handleEl.setAttribute('cx', h.x);
+                        handleEl.setAttribute('cy', h.y);
+                    }
+                    const endEl = this.svgLayer && this.svgLayer.querySelector(`circle[data-edge-retarget="${edge.id}"]`);
+                    if (ends && endEl) {
+                        endEl.setAttribute('cx', ends.endX - FlowDesigner.RETARGET_HANDLE_OFFSET);
+                        endEl.setAttribute('cy', ends.endY);
+                    }
                 } else {
                     console.warn(`[updateConnectedEdges] 無法計算路徑:`, edge);
                 }
@@ -2740,20 +2990,34 @@ export class FlowDesigner {
             return null;
         }
 
-        // 獲取節點尺寸
-        const sourceWidth = sourceElement.offsetWidth;
-        const sourceHeight = sourceElement.offsetHeight;
-        const targetWidth = targetElement.offsetWidth;
-        const targetHeight = targetElement.offsetHeight;
+        const { startX, startY, endX, endY } = this.edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement);
+        return this.createCurvePath(startX, startY, endX, endY, this.bendPoint(edge, startX, startY, endX, endY));
+    }
 
-        // 直接使用節點的 position 屬性
-        const startX = sourceNode.position.x + sourceWidth;
-        const startY = sourceNode.position.y + sourceHeight / 2;
-        const endX = targetNode.position.x;
-        const endY = targetNode.position.y + targetHeight / 2;
+    /** 連線起點（來源節點右側中央）與終點（目標節點左側中央） */
+    edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement) {
+        return {
+            startX: (sourceNode.position?.x ?? 0) + sourceElement.offsetWidth,
+            startY: (sourceNode.position?.y ?? 0) + sourceElement.offsetHeight / 2,
+            endX: targetNode.position?.x ?? 0,
+            endY: (targetNode.position?.y ?? 0) + targetElement.offsetHeight / 2,
+        };
+    }
 
-        // 使用保存的控制點（如果有）
-        return this.createCurvePath(startX, startY, endX, endY, edge.controlPoint);
+    edgeEndpointsById(edge) {
+        const sourceNode = this.nodes.find(n => n.id === edge.source);
+        const targetNode = this.nodes.find(n => n.id === edge.target);
+        const sourceElement = document.getElementById(edge.source);
+        const targetElement = document.getElementById(edge.target);
+        if (!sourceNode || !targetNode || !sourceElement || !targetElement) return null;
+        return this.edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement);
+    }
+
+    /** 使用者拖過的彎曲點（中點＋偏移）；沒拖過回 null → 用預設的平滑曲線 */
+    bendPoint(edge, startX, startY, endX, endY) {
+        const b = edge && edge.bend;
+        if (!b || !Number.isFinite(b.dx) || !Number.isFinite(b.dy)) return null;
+        return { x: (startX + endX) / 2 + b.dx, y: (startY + endY) / 2 + b.dy };
     }
 
     /**
@@ -2773,6 +3037,8 @@ export class FlowDesigner {
 
         this.selectedNode = nodeId;
         this.showNodeProperties(nodeId);
+        const picked = this.nodes.find(n => n.id === nodeId);
+        if (picked && picked.type === NodeTypes.RICHMENU) this.checkRichmenuDrift(picked);
     }
 
     /**
@@ -2791,7 +3057,7 @@ export class FlowDesigner {
             <p class="text-muted small">${node.config.description}</p>
             <hr>
             ${this.renderNodeProperties(node)}
-            <button class="btn btn-sm btn-danger w-100 mt-3" onclick="flowDesigner.deleteNode('${nodeId}')">
+            <button class="btn btn-sm btn-danger w-100 mt-3" data-fd-click="deleteNode" data-fd-args='["${nodeId}"]'>
                 <i class="bi bi-trash"></i> 刪除節點
             </button>
         `);
@@ -2847,13 +3113,17 @@ export class FlowDesigner {
         const isLoaded = node.data.buttons && node.data.buttons.length > 0;
         const isAutoCreated = node.data.isAutoCreated; // 通過 menu switch 自動創建的
         const shouldDisableSelector = isLoaded || isAutoCreated;
+        // 畫布上改接過、還沒寫回 LINE 的按鈕（別名尚未載入時，改接到選單的那格會先顯示需要別名）
+        const pending = isLoaded
+            ? planRichMenuWriteBack({ menuNodeId: node.id, buttons: node.data.buttons, nodes: this.nodes, edges: this.edges, aliases: dataLoader.cache.aliases || [] })
+            : { changes: [], errors: [] };
 
         return `
             ${dataLoader.renderResourceSelector('richmenu', node.data.richmenuId, shouldDisableSelector)}
             
             ${!shouldDisableSelector ? `
                 <button class="btn btn-sm btn-primary w-100 mt-2" 
-                        onclick="flowDesigner.selectRichmenu('${node.id}')">
+                        data-fd-click="selectRichmenu" data-fd-args='["${node.id}"]'>
                     <i class="bi bi-arrow-right-circle"></i> 載入 Richmenu
                 </button>
             ` : ''}
@@ -2861,18 +3131,39 @@ export class FlowDesigner {
             ${node.data.buttons.length > 0 ? `
                 <div class="mt-3">
                     <button class="btn btn-sm btn-success w-100" 
-                            onclick="flowDesigner.expandRichmenuButtons(flowDesigner.nodes.find(n => n.id === '${node.id}'))">
+                            data-fd-click="expandRichmenuButtons" data-fd-args='["$node:${node.id}"]'>
                         <i class="bi bi-diagram-3"></i> 展開所有按鈕
                     </button>
                 </div>
+                ${node.data.richmenuId ? `
+                <div id="rm-drift-${node.id}" class="mt-2"></div>
+                <button class="btn btn-sm btn-outline-primary w-100 mt-2" title="在新分頁打開 Rich Menu 編輯器並選好這個選單（新增按鈕、換圖、改範圍）"
+                        data-fd-click="openRichmenuEditor" data-fd-args='["${node.id}"]'>
+                    <i class="bi bi-pencil-square"></i> 到編輯器修改（新增按鈕、換圖）
+                </button>
+                <div class="mt-2 d-flex gap-2">
+                    <button class="btn btn-sm btn-primary flex-fill" title="把畫布上改接的按鈕寫進 LINE 的 Rich Menu"
+                            data-fd-click="writeBackRichmenu" data-fd-args='["${node.id}"]'>
+                        <i class="bi bi-cloud-upload"></i> 寫回 Rich Menu${pending.changes.length ? `（${pending.changes.length}）` : ''}
+                    </button>
+                    <button class="btn btn-sm btn-outline-secondary flex-fill" title="丟掉畫布上的改接，重新照 LINE 上的 Rich Menu 畫"
+                            data-fd-click="resetRichmenuFromLine" data-fd-args='["${node.id}"]'>
+                        <i class="bi bi-arrow-counterclockwise"></i> 重設回目前設定
+                    </button>
+                </div>` : ''}
                 <div class="mt-3">
                     <label class="form-label">按鈕列表</label>
                     <div class="list-group list-group-flush">
-                        ${node.data.buttons.map((btn, idx) => `
+                        ${node.data.buttons.map((btn, idx) => {
+                            const change = pending.changes.find(c => c.index === idx);
+                            const err = pending.errors.find(e => e.index === idx);
+                            return `
                             <div class="list-group-item small">
                                 <strong>按鈕 ${idx + 1}:</strong> ${btn.label}
-                            </div>
-                        `).join('')}
+                                ${change ? `<div class="text-primary">→ ${formatFlowActionLabel(change.after, dataLoader.cache.productCatalog)}（尚未寫回）</div>` : ''}
+                                ${err ? `<div class="text-danger">⚠ ${err.message}</div>` : ''}
+                            </div>`;
+                        }).join('')}
                     </div>
                 </div>
             ` : '<p class="text-muted small mt-2">尚未選擇 Richmenu</p>'}
@@ -2887,14 +3178,14 @@ export class FlowDesigner {
             ${dataLoader.renderResourceSelector('flex', node.data.flexId)}
             
             <button class="btn btn-sm btn-primary w-100 mt-2" 
-                    onclick="flowDesigner.selectFlex('${node.id}')">
+                    data-fd-click="selectFlex" data-fd-args='["${node.id}"]'>
                 <i class="bi bi-arrow-right-circle"></i> 載入 Flex Message
             </button>
             
             ${node.data.buttons && node.data.buttons.length > 0 ? `
                 <div class="mt-3">
                     <button class="btn btn-sm btn-success w-100" 
-                            onclick="flowDesigner.expandFlexButtons(flowDesigner.nodes.find(n => n.id === '${node.id}'))">
+                            data-fd-click="expandFlexButtons" data-fd-args='["$node:${node.id}"]'>
                         <i class="bi bi-diagram-3"></i> 自動展開所有按鈕
                     </button>
                 </div>
@@ -2926,7 +3217,7 @@ export class FlowDesigner {
             
             ${!shouldDisableSelector ? `
                 <button class="btn btn-sm btn-primary w-100 mt-2" 
-                        onclick="flowDesigner.selectImagemap('${node.id}')">
+                        data-fd-click="selectImagemap" data-fd-args='["${node.id}"]'>
                     <i class="bi bi-arrow-right-circle"></i> 載入 Imagemap
                 </button>
             ` : ''}
@@ -2934,7 +3225,7 @@ export class FlowDesigner {
             ${node.data.actions && node.data.actions.length > 0 ? `
                 <div class="mt-3">
                     <button class="btn btn-sm btn-success w-100" 
-                            onclick="flowDesigner.expandImagemapButtons(flowDesigner.nodes.find(n => n.id === '${node.id}'))">
+                            data-fd-click="expandImagemapButtons" data-fd-args='["$node:${node.id}"]'>
                         <i class="bi bi-diagram-3"></i> 展開所有區域
                     </button>
                 </div>
@@ -2960,7 +3251,7 @@ export class FlowDesigner {
             <div class="mb-3">
                 <label class="form-label">訊息內容</label>
                 <textarea class="form-control" rows="4" id="text-content-${node.id}"
-                          oninput="flowDesigner.updateNodeText('${node.id}', this.value)">${node.data.text || ''}</textarea>
+                          data-fd-input="updateNodeText" data-fd-args='["${node.id}","$value"]'>${node.data.text || ''}</textarea>
                 <div class="form-text">最多 2000 字</div>
             </div>
         `;
@@ -2975,19 +3266,19 @@ export class FlowDesigner {
             <div class="message-item mb-2 p-2 border rounded" data-index="${index}">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                     <span class="badge bg-primary">${index + 1}</span>
-                    <button class="btn btn-sm btn-danger" onclick="flowDesigner.removeSequenceMessage('${node.id}', ${index})">
+                    <button class="btn btn-sm btn-danger" data-fd-click="removeSequenceMessage" data-fd-args='["${node.id}",${index}]'>
                         <i class="bi bi-trash"></i>
                     </button>
                 </div>
                 <div class="mb-1">
-                    <select class="form-select form-select-sm" onchange="flowDesigner.updateMessageType('${node.id}', ${index}, this.value)">
+                    <select class="form-select form-select-sm" data-fd-change="updateMessageType" data-fd-args='["${node.id}",${index},"$value"]'>
                         <option value="text" ${msg.type === 'text' ? 'selected' : ''}>文字訊息</option>
                         <option value="image" ${msg.type === 'image' ? 'selected' : ''}>圖片訊息 (暫未支援)</option>
                     </select>
                 </div>
                 ${msg.type === 'text' ? `
                     <textarea class="form-control form-control-sm" rows="2" 
-                              onchange="flowDesigner.updateMessageContent('${node.id}', ${index}, this.value)">${msg.text || ''}</textarea>
+                              data-fd-change="updateMessageContent" data-fd-args='["${node.id}",${index},"$value"]'>${msg.text || ''}</textarea>
                 ` : ''}
             </div>
         `).join('');
@@ -2997,7 +3288,7 @@ export class FlowDesigner {
                 <div class="d-flex justify-content-between align-items-center mb-2">
                     <label class="form-label mb-0">訊息列表 (${messages.length}/5)</label>
                     <button class="btn btn-sm btn-success" 
-                            onclick="flowDesigner.addSequenceMessage('${node.id}')"
+                            data-fd-click="addSequenceMessage" data-fd-args='["${node.id}"]'
                             ${messages.length >= 5 ? 'disabled' : ''}>
                         <i class="bi bi-plus-circle"></i> 新增
                     </button>
@@ -3010,7 +3301,7 @@ export class FlowDesigner {
                 <label class="form-label">訊息間延遲（毫秒）</label>
                 <input type="number" class="form-control" min="0" max="5000" step="100"
                        value="${node.data.delay || 0}"
-                       onchange="flowDesigner.updateSequenceDelay('${node.id}', this.value)">
+                       data-fd-change="updateSequenceDelay" data-fd-args='["${node.id}","$value"]'>
                 <div class="form-text">0-5000 毫秒</div>
             </div>
         `;
@@ -3023,7 +3314,7 @@ export class FlowDesigner {
         return `
             <div class="mb-3">
                 ${dataLoader.renderResourceSelector('keyword', node.data.keyword)}
-                <button class="btn btn-primary w-100 mt-2" onclick="flowDesigner.selectKeyword('${node.id}')">
+                <button class="btn btn-primary w-100 mt-2" data-fd-click="selectKeyword" data-fd-args='["${node.id}"]'>
                     <i class="bi bi-download"></i> 載入 Keyword
                 </button>
             </div>
@@ -3031,13 +3322,13 @@ export class FlowDesigner {
                 <label class="form-label">關鍵字</label>
                 <input type="text" class="form-control" value="${node.data.keyword || ''}"
                        id="keyword-${node.id}"
-                       onchange="flowDesigner.updateNodeKeyword('${node.id}', this.value)" readonly>
+                       data-fd-change="updateNodeKeyword" data-fd-args='["${node.id}","$value"]' readonly>
                 <small class="text-muted">從上方選擇關鍵字後載入</small>
             </div>
             <div class="mb-3">
                 <label class="form-label">比對方式</label>
                 <select class="form-select" id="match-type-${node.id}"
-                        onchange="flowDesigner.updateNodeMatchType('${node.id}', this.value)" disabled>
+                        data-fd-change="updateNodeMatchType" data-fd-args='["${node.id}","$value"]' disabled>
                     <option value="exact" ${node.data.matchType === 'exact' ? 'selected' : ''}>完全符合</option>
                     <option value="contains" ${node.data.matchType === 'contains' ? 'selected' : ''}>包含</option>
                     <option value="regex" ${node.data.matchType === 'regex' ? 'selected' : ''}>正則表達式</option>
@@ -3057,7 +3348,7 @@ export class FlowDesigner {
                 <input type="number" class="form-control" min="1" max="300"
                        value="${node.data.seconds}"
                        id="delay-${node.id}"
-                       onchange="flowDesigner.updateNodeDelay('${node.id}', this.value)">
+                       data-fd-change="updateNodeDelay" data-fd-args='["${node.id}","$value"]'>
                 <div class="form-text">1-300 秒</div>
             </div>
         `;
@@ -3071,7 +3362,7 @@ export class FlowDesigner {
             <div class="mb-3">
                 <label class="form-label">操作類型</label>
                 <select class="form-select" id="tag-operation-${node.id}"
-                        onchange="flowDesigner.updateNodeTagOperation('${node.id}', this.value)">
+                        data-fd-change="updateNodeTagOperation" data-fd-args='["${node.id}","$value"]'>
                     <option value="add" ${node.data.operation === 'add' ? 'selected' : ''}>新增標籤</option>
                     <option value="remove" ${node.data.operation === 'remove' ? 'selected' : ''}>移除標籤</option>
                 </select>
@@ -3082,7 +3373,7 @@ export class FlowDesigner {
                        placeholder="輸入標籤，用逗號分隔"
                        value="${(node.data.tags || []).join(', ')}"
                        id="tags-${node.id}"
-                       onchange="flowDesigner.updateNodeTags('${node.id}', this.value)">
+                       data-fd-change="updateNodeTags" data-fd-args='["${node.id}","$value"]'>
             </div>
         `;
     }
@@ -3177,6 +3468,7 @@ export class FlowDesigner {
                 const node = this.nodes.find(n => n.id === nodeId);
                 if (node) {
                     node.data.richmenuId = details.richMenuId;
+                    node.data.alias = details.alias || '';
                     node.data.name = details.name;
                     node.data.buttons = details.buttons;
                     node.data.imageUrl = details.imageUrl;
@@ -3270,7 +3562,7 @@ export class FlowDesigner {
                             newNode = this.addNode(NodeTypes.URL, position, true); // silent mode
                             if (newNode && newNode.data) {
                                 newNode.data.url = action.uri || '';
-                                newNode.data.label = `🔘 ${i + 1} - ${action.label || button.label || 'URL'}`;
+                                newNode.data.label = `🔘 ${i + 1} - ${uriDisplayName({ ...action, label: action.label || button.label }, dataLoader.cache.productCatalog)}`;
                                 // 重新渲染
                                 const element = document.getElementById(newNode.id);
                                 if (element) {
@@ -3322,7 +3614,7 @@ export class FlowDesigner {
                             newNode = this.addNode(NodeTypes.POSTBACK, position, true); // silent mode
                             if (newNode && newNode.data) {
                                 newNode.data.data = action.data || '';
-                                newNode.data.label = `🔘 ${i + 1} - ${action.label || button.label || 'Postback'}`;
+                                newNode.data.label = `🔘 ${i + 1} - ${postbackDisplayName(action, dataLoader.cache.productCatalog)}`;
                                 newNode.data.displayText = action.displayText || '';
                                 // 重新渲染
                                 const element = document.getElementById(newNode.id);
@@ -3386,6 +3678,7 @@ export class FlowDesigner {
 
                                         if (details) {
                                             targetNode.data.richmenuId = details.richMenuId;
+                                            targetNode.data.alias = details.alias || '';
                                             targetNode.data.name = details.name;
                                             targetNode.data.buttons = details.buttons;
                                             targetNode.data.imageUrl = details.imageUrl;
@@ -3423,6 +3716,7 @@ export class FlowDesigner {
                     }
 
                     if (newNode) {
+                        if (newNode.data) newNode.data.expandedFrom = richmenuNode.id; // 重設時用來找回自己展開出來的節點
                         this.createEdge(richmenuNode.id, `button_${i}`, newNode.id, null);
                     } else {
                         console.error(`[自動展開] 節點創建失敗，按鈕 ${i + 1}`);
@@ -3493,7 +3787,7 @@ export class FlowDesigner {
                         newNode = this.addNode(NodeTypes.URL, position, true);
                         if (newNode) {
                             newNode.data.url = action.uri || '';
-                            newNode.data.label = `🔘 ${i + 1} - ${action.label || button.label || 'URL'}`;
+                            newNode.data.label = `🔘 ${i + 1} - ${uriDisplayName({ ...action, label: action.label || button.label }, dataLoader.cache.productCatalog)}`;
                             const el = document.getElementById(newNode.id);
                             if (el) { el.remove(); this.renderNode(newNode); }
                         }
@@ -3511,7 +3805,7 @@ export class FlowDesigner {
                         newNode = this.addNode(NodeTypes.POSTBACK, position, true);
                         if (newNode) {
                             newNode.data.data = action.data || '';
-                            newNode.data.label = `🔘 ${i + 1} - ${action.label || button.label || 'Postback'}`;
+                            newNode.data.label = `🔘 ${i + 1} - ${postbackDisplayName(action, dataLoader.cache.productCatalog)}`;
                             const el = document.getElementById(newNode.id);
                             if (el) { el.remove(); this.renderNode(newNode); }
                         }
@@ -3581,7 +3875,7 @@ export class FlowDesigner {
                         newNode = this.addNode(NodeTypes.URL, position, true);
                         if (newNode && newNode.data) {
                             newNode.data.url = action.linkUri || '';
-                            newNode.data.label = `🗺️ ${i + 1} - URL`;
+                            newNode.data.label = `🗺️ ${i + 1} - ${uriDisplayName(action, dataLoader.cache.productCatalog)}`;
                             const el = document.getElementById(newNode.id);
                             if (el) { el.remove(); this.renderNode(newNode); }
                         }
@@ -3616,7 +3910,7 @@ export class FlowDesigner {
                         newNode = this.addNode(NodeTypes.POSTBACK, position, true);
                         if (newNode) {
                             newNode.data.data = action.data || '';
-                            newNode.data.label = `🗺️ ${i + 1} - Postback`;
+                            newNode.data.label = `🗺️ ${i + 1} - ${postbackDisplayName(action, dataLoader.cache.productCatalog)}`;
                             const el = document.getElementById(newNode.id);
                             if (el) { el.remove(); this.renderNode(newNode); }
                         }
@@ -4807,7 +5101,35 @@ export class FlowDesigner {
     /**
      * 重新渲染所有節點
      */
+    /**
+     * 舊流程裡由原始 postback data／網址產生的名稱（例如「1 - px:ip:plans」「4 - URI」）換成中文名稱。
+     * 只改「名稱就是 data 本身」的節點，使用者自己改過的名稱不動。
+     */
+    relabelPostbackNodes() {
+        const catalog = dataLoader.cache.productCatalog;
+        for (const n of this.nodes) {
+            if (n.type !== NodeTypes.POSTBACK || !n.data || typeof n.data.data !== 'string' || !n.data.data) continue;
+            const label = typeof n.data.label === 'string' ? n.data.label : '';
+            const m = /^(.*?\d+ - )(.*)$/.exec(label);
+            if (!m || m[2] !== n.data.data) continue;
+            const name = postbackDisplayName({ type: 'postback', data: n.data.data }, catalog);
+            if (name && name !== n.data.data) n.data.label = `${m[1]}${name}`;
+        }
+        // URI 節點：名稱是「URL」「URI」或網址本身（含被截斷的）時，換成目錄名稱／LIFF／網域
+        for (const n of this.nodes) {
+            if (n.type !== NodeTypes.URL || !n.data || typeof n.data.url !== 'string' || !n.data.url) continue;
+            const m = /^(.*?\d+ - )(.*)$/.exec(typeof n.data.label === 'string' ? n.data.label : '');
+            if (!m) continue;
+            const rest = m[2].trim();
+            const placeholder = /^(url|uri)$/i.test(rest) || (/^https?:\/\//i.test(rest) && n.data.url.startsWith(rest));
+            if (!placeholder) continue;
+            const name = uriDisplayName({ type: 'uri', uri: n.data.url }, catalog);
+            if (name && name !== rest) n.data.label = `${m[1]}${name}`;
+        }
+    }
+
     renderAll() {
+        this.relabelPostbackNodes();
         // 清空畫布內容
         if (this.canvasContent) {
             this.canvasContent.remove();
@@ -4898,6 +5220,10 @@ export class FlowDesigner {
                 this.flowId = parsed.flowId;
                 this.flowName = parsed.flowName;
                 this.renderAll();
+                // 草稿裡的 Richmenu 圖片是上一頁的 blob: 網址，重新整理後已失效 → 重新抓
+                if (this.nodes.some(n => n.type === NodeTypes.RICHMENU && n.data && n.data.richmenuId)) {
+                    this.refreshAllRichmenuData().catch(err => console.warn('重新載入 Richmenu 圖片失敗:', err));
+                }
             } catch (err) {
                 console.error('載入草稿失敗:', err);
             }
@@ -5133,6 +5459,559 @@ export class FlowDesigner {
             hideLoader();
         }
     }
+
+    /**
+     * 建立純 DOM Bootstrap Modal 的共用輔助
+     */
+    _createDomModal(titleText, iconClass, sizeClass = 'modal-lg') {
+        const modalEl = document.createElement('div');
+        modalEl.className = 'modal fade';
+        modalEl.tabIndex = -1;
+
+        const dialog = document.createElement('div');
+        dialog.className = `modal-dialog ${sizeClass} modal-dialog-centered modal-dialog-scrollable`;
+        const content = document.createElement('div');
+        content.className = 'modal-content';
+
+        const header = document.createElement('div');
+        header.className = 'modal-header';
+        const title = document.createElement('h5');
+        title.className = 'modal-title d-flex align-items-center gap-2';
+        const icon = document.createElement('i');
+        icon.className = `bi ${iconClass}`;
+        const titleSpan = document.createElement('span');
+        titleSpan.textContent = titleText;
+        title.append(icon, titleSpan);
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'btn-close';
+        closeBtn.setAttribute('data-bs-dismiss', 'modal');
+        header.append(title, closeBtn);
+
+        const body = document.createElement('div');
+        body.className = 'modal-body';
+
+        const footer = document.createElement('div');
+        footer.className = 'modal-footer';
+
+        content.append(header, body, footer);
+        dialog.appendChild(content);
+        modalEl.appendChild(dialog);
+        document.body.appendChild(modalEl);
+
+        const bsModal = new bootstrap.Modal(modalEl);
+        modalEl.addEventListener('hidden.bs.modal', () => modalEl.remove());
+        return { modalEl, bsModal, body, footer };
+    }
+
+    /**
+     * 找出這個選單在 LINE 上目前的版本（編輯器改過會換新 ID）；換了 ID 就把畫布上指向舊 ID 的選單節點一起改過來。
+     * @returns {Promise<{menu: object, richMenuId: string, via: string}|null>}
+     */
+    async resolveLiveRichmenu(node) {
+        const { richmenus, aliases } = await dataLoader.refreshRichmenuState();
+        const live = findCurrentRichMenu({ richMenuId: node.data.richmenuId, alias: node.data.alias, name: node.data.name }, richmenus, aliases);
+        if (live && live.richMenuId !== node.data.richmenuId) {
+            const oldId = node.data.richmenuId;
+            for (const n of this.nodes) {
+                if (n.type === NodeTypes.RICHMENU && n.data.richmenuId === oldId) n.data.richmenuId = live.richMenuId;
+            }
+            this.saveToLocalStorage();
+        }
+        return live;
+    }
+
+    /** 在側欄顯示「LINE 上的選單已在別處改過」 */
+    showRichmenuDrift(node, diff) {
+        const box = document.getElementById(`rm-drift-${node.id}`);
+        if (!box) return;
+        box.replaceChildren();
+        if (!diff || !diff.changed) return;
+        const alert = document.createElement('div');
+        alert.className = 'alert alert-warning small mb-0 py-2';
+        alert.textContent = diff.before !== diff.after
+            ? `LINE 上的這個選單已經改過（按鈕 ${diff.before} → ${diff.after} 個）。請按「重設回目前設定」更新畫布。`
+            : 'LINE 上的這個選單已經改過（按鈕內容不同）。請按「重設回目前設定」更新畫布。';
+        box.appendChild(alert);
+    }
+
+    /** 比對畫布與 LINE 上的選單，不同就在側欄提示（點選選單節點、或從編輯器切回這個分頁時） */
+    async checkRichmenuDrift(node) {
+        if (!node || node.type !== NodeTypes.RICHMENU || !node.data.richmenuId || !Array.isArray(node.data.buttons)) return null;
+        try {
+            const live = await this.resolveLiveRichmenu(node);
+            const diff = live
+                ? richMenuButtonsDiffer(node.data.buttons, live.menu.areas)
+                : { changed: true, before: node.data.buttons.length, after: 0 };
+            if (this.selectedNode === node.id) this.showRichmenuDrift(node, diff);
+            return diff;
+        } catch (err) {
+            console.warn('[checkRichmenuDrift] 無法比對:', err);
+            return null;
+        }
+    }
+
+    /** 在新分頁打開 Rich Menu 編輯器並選好這個選單；回到這個分頁時自動比對有沒有改過 */
+    async openRichmenuEditor(nodeId) {
+        const node = this.nodes.find(n => n.id === nodeId);
+        if (!node || !node.data.richmenuId) return;
+        let id = node.data.richmenuId;
+        try {
+            const live = await this.resolveLiveRichmenu(node);
+            if (live) id = live.richMenuId;
+        } catch { /* 用畫布上的 ID */ }
+        const url = new URL('../index.html', window.location.href);
+        url.searchParams.set('edit', id);
+        url.hash = 'richmenu';
+        window.open(url.toString(), '_blank', 'noopener');
+        this._recheckRichmenuOnReturn = node.id;
+    }
+
+    /** 讀 LINE 上的 Rich Menu 別名（寫回時要用最新的） */
+    async loadAliases() {
+        const data = await api.get('/alias/list');
+        const aliases = Array.isArray(data && data.aliases) ? data.aliases : [];
+        dataLoader.cache.aliases = aliases;
+        return aliases;
+    }
+
+    /**
+     * 把畫布上「Rich Menu 按鈕 → 節點」的改接寫回 LINE。
+     * LINE 不能修改選單：後端會建新選單、搬圖、改別名／預設、改分眾規則，再刪舊的（richMenuId 會換）。
+     */
+    async writeBackRichmenu(nodeId) {
+        const node = this.nodes.find(n => n.id === nodeId);
+        if (!node || node.type !== NodeTypes.RICHMENU || !node.data.richmenuId) return;
+
+        let aliases;
+        try {
+            const live = await this.resolveLiveRichmenu(node);
+            if (!live) { toast.error('LINE 上找不到這個選單，請先按「重設回目前設定」或重新選擇選單'); return; }
+            const diff = richMenuButtonsDiffer(node.data.buttons, live.menu.areas);
+            if (live.via !== 'id' || diff.changed) {
+                this.showRichmenuDrift(node, diff);
+                toast.warning('LINE 上的選單已在別處改過，請先按「重設回目前設定」再改接、寫回，以免蓋掉剛才的修改');
+                return;
+            }
+            aliases = dataLoader.cache.aliases || await this.loadAliases();
+        } catch (err) { toast.error('讀取 LINE 上的選單失敗，請稍後再試'); return; }
+        const plan = planRichMenuWriteBack({ menuNodeId: node.id, buttons: node.data.buttons, nodes: this.nodes, edges: this.edges, aliases });
+        const catalog = dataLoader.cache.productCatalog;
+        const { bsModal, body, footer } = this._createDomModal('寫回 Rich Menu', 'bi-cloud-upload text-primary');
+
+        const addLine = (cls, text) => { const p = document.createElement('div'); p.className = cls; p.textContent = text; body.appendChild(p); return p; };
+        addLine('fw-bold mb-2', `選單：${node.data.name || node.data.richmenuId}`);
+
+        if (plan.errors.length > 0) {
+            addLine('alert alert-danger', '有按鈕接到不能當按鈕的節點，請先改好再寫回：');
+            plan.errors.forEach(e => addLine('small text-danger mb-1', `• ${e.message}`));
+        }
+        if (plan.changes.length === 0 && plan.errors.length === 0) {
+            addLine('alert alert-info mb-0', '畫布上沒有改接過的按鈕，不需要寫回。');
+        }
+        if (plan.changes.length > 0) {
+            addLine('mb-1', '這次會改的按鈕：');
+            const list = document.createElement('ul');
+            list.className = 'small';
+            for (const c of plan.changes) {
+                const li = document.createElement('li');
+                li.textContent = `按鈕 ${c.index + 1}：${formatFlowActionLabel(c.before, catalog)} → ${formatFlowActionLabel(c.after, catalog)}`;
+                list.appendChild(li);
+            }
+            body.appendChild(list);
+            addLine('alert alert-warning small mb-0', 'LINE 不能直接修改選單：會建立一個新選單取代舊的（圖片、別名、預設選單、分眾規則會一起換過去），選單 ID 會改變。客人手機上可能要重開聊天室才看到新的。');
+        }
+
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'btn btn-secondary';
+        cancel.setAttribute('data-bs-dismiss', 'modal');
+        cancel.textContent = '取消';
+        footer.appendChild(cancel);
+
+        if (plan.changes.length > 0 && plan.errors.length === 0) {
+            const go = document.createElement('button');
+            go.type = 'button';
+            go.className = 'btn btn-primary';
+            go.textContent = `確認寫回（${plan.changes.length} 格）`;
+            go.onclick = async () => {
+                go.disabled = true;
+                go.textContent = '寫回中...';
+                const ok = await this._submitRichmenuWriteBack(node, plan, aliases);
+                if (ok) bsModal.hide();
+                else { go.disabled = false; go.textContent = '再試一次'; }
+            };
+            footer.appendChild(go);
+        }
+        bsModal.show();
+    }
+
+    async _submitRichmenuWriteBack(node, plan, aliases) {
+        const oldId = node.data.richmenuId;
+        try {
+            const meta = await api.get(`/richmenu/metadata/${oldId}`);
+            const size = (meta && meta.size) || node.data.size || { width: 2500, height: 1686 };
+            const menuAliases = aliases.filter(a => a.richMenuId === oldId);
+            const item = {
+                richMenuId: oldId,
+                name: (meta && meta.name) || node.data.name || 'Rich Menu',
+                diamention: [size.width, size.height],
+                areas: plan.areas,
+                chatBarText: (meta && meta.chatBarText) || '選單',
+                selected: !!(meta && meta.selected === true),
+                alias: menuAliases.length > 0 ? menuAliases[0].richMenuAliasId : '',
+            };
+            const result = await api.post('/richmenu/sync', { add: [], update: [item], remove: [], setDefault: null });
+            const errors = Array.isArray(result && result.errors) ? result.errors : [];
+            const updated = result && Array.isArray(result.updated) ? result.updated[0] : null;
+            if (!updated || !updated.richMenuId) {
+                toast.error(`寫回失敗：${errors.map(e => e.error).join('；') || '伺服器沒有回報結果'}`);
+                return false;
+            }
+            const newId = updated.richMenuId;
+            for (const n of this.nodes) {
+                if (n.type === NodeTypes.RICHMENU && n.data.richmenuId === oldId) {
+                    n.data.richmenuId = newId;
+                    if (n === node) {
+                        n.data.buttons = plan.areas.map((a, i) => ({ id: `btn_${i}`, label: dataLoader.getActionLabel(a.action), bounds: a.bounds, action: a.action }));
+                    }
+                }
+            }
+            dataLoader.cache.richmenus = null;
+            this.saveToLocalStorage();
+            if (this.selectedNode === node.id) this.showNodeProperties(node.id);
+            if (errors.length > 0) {
+                toast.warning(`Rich Menu 已更新，但有部分問題：${errors.map(e => e.error).join('；')}`);
+            } else {
+                const extra = menuAliases.length > 1 ? `（注意：此選單有 ${menuAliases.length} 個別名，只有「${item.alias}」改指新選單）` : '';
+                toast.success(`已寫回 Rich Menu（${plan.changes.length} 格）${extra}`);
+            }
+            return true;
+        } catch (err) {
+            console.error('[writeBackRichmenu] 失敗:', err);
+            toast.error(`寫回失敗：${err.message || err}`);
+            return false;
+        }
+    }
+
+    /**
+     * 重設回目前設定：丟掉這個 Rich Menu 在畫布上的改接，照 LINE 上的實際設定重新畫。
+     * 只刪「展開時自動產生、重設後沒有任何連線」的節點；自己放的節點（Flex、關鍵字…）保留。
+     */
+    resetRichmenuFromLine(nodeId) {
+        const node = this.nodes.find(n => n.id === nodeId);
+        if (!node || node.type !== NodeTypes.RICHMENU || !node.data.richmenuId) return;
+        this.showConfirm(
+            '重設回目前設定',
+            '會丟掉這個 Rich Menu 在畫布上的改接，照 LINE 上目前的設定重新畫出按鈕。<br>你自己放的節點不會被刪。',
+            () => this._executeResetRichmenu(node)
+        );
+    }
+
+    async _executeResetRichmenu(node) {
+        showLoader('讀取目前的 Rich Menu...');
+        let details = null;
+        let live = null;
+        try {
+            live = await this.resolveLiveRichmenu(node);
+            if (live) details = await dataLoader.loadRichmenuDetails(live.richMenuId);
+        } finally {
+            hideLoader();
+        }
+        if (!live) { toast.error('LINE 上找不到這個選單（可能已刪除，或改了名稱又沒有別名）。請刪掉這個節點後重新選擇選單。'); return; }
+        if (!details) { toast.error('讀取選單內容失敗，請稍後再試'); return; }
+        node.data.alias = details.alias || node.data.alias || '';
+        if (details.imageUrl) node.data.imageUrl = details.imageUrl;
+
+        this.pushHistory();
+        const outgoing = this.edges.filter(e => e.source === node.id);
+        const formerTargets = new Set(outgoing.map(e => e.target));
+        const removeEdgeDom = (edge) => {
+            if (edge._abortController) edge._abortController.abort();
+            for (const el of this.svgLayer.querySelectorAll(`[id="${edge.id}"], circle[data-edge-id="${edge.id}"], circle[data-edge-retarget="${edge.id}"]`)) el.remove();
+        };
+        outgoing.forEach(removeEdgeDom);
+        this.edges = this.edges.filter(e => e.source !== node.id);
+
+        const autoMade = (n) => n && n.type !== NodeTypes.RICHMENU && typeof n.data?.label === 'string' && /^(🔘|🔄|🗺️) \d+ - /.test(n.data.label);
+        // 這個選單展開出來的節點（含之前改接時被斷開的），重設後沒有任何連線就刪掉
+        const orphanIds = this.nodes.filter(n => {
+            if (!autoMade(n)) return false;
+            if (!formerTargets.has(n.id) && n.data.expandedFrom !== node.id) return false;
+            return !this.edges.some(e => (e.source === n.id && !this.nodes.find(t => t.id === e.target && t.type === NodeTypes.RICHMENU)) || e.target === n.id);
+        }).map(n => n.id);
+        // 被刪的 Menu Switch 節點若還連著目標選單，也一起清掉那條線
+        const switchEdges = this.edges.filter(e => orphanIds.includes(e.source));
+        switchEdges.forEach(removeEdgeDom);
+        this.edges = this.edges.filter(e => !orphanIds.includes(e.source) && !orphanIds.includes(e.target));
+        this.nodes = this.nodes.filter(n => !orphanIds.includes(n.id));
+        orphanIds.forEach(id => { const el = document.getElementById(id); if (el) el.remove(); });
+
+        node.data.buttons = details.buttons;
+        node.data.name = details.name;
+        node.data.size = details.size;
+        node.data.isExpanded = false;
+        const el = document.getElementById(node.id);
+        if (el) { el.remove(); this.renderNode(node); }
+
+        await this.expandRichmenuButtons(node);
+        this.updateMinimap();
+        this.saveToLocalStorage();
+        if (this.selectedNode === node.id) this.showNodeProperties(node.id);
+        toast.success('已照 LINE 上目前的設定重新畫出按鈕');
+    }
+
+    /**
+     * 路線 A：將畫布上的「關鍵字 → 回覆節點」一鍵發佈到 LM `/keyword/save` 立即生效
+     */
+    async showPublishKeywordsModal() {
+        const { rules, skipped } = extractKeywordRulesFromFlow(this.nodes, this.edges);
+        const { bsModal, body, footer } = this._createDomModal('發佈關鍵字規則至 LINE', 'bi-rocket-takeoff text-success');
+
+        if (rules.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'alert alert-info mb-0';
+            empty.textContent = '畫布上目前沒有可發佈的「關鍵字 → 回覆節點（文字 / Flex / Imagemap）」連線。請先放置關鍵字節點並連到回覆節點。';
+            body.appendChild(empty);
+        } else {
+            const intro = document.createElement('p');
+            intro.className = 'small text-muted';
+            intro.textContent = `即將同步 ${rules.length} 條關鍵字自動回覆到目前的 LINE 官方帳號（同名關鍵字將更新為畫布內容，立即生效）：`;
+            body.appendChild(intro);
+
+            const list = document.createElement('ul');
+            list.className = 'list-group mb-3';
+            for (const r of rules) {
+                const li = document.createElement('li');
+                li.className = 'list-group-item d-flex justify-content-between align-items-center';
+                const left = document.createElement('div');
+                const kw = document.createElement('strong');
+                kw.textContent = r.keyword;
+                const meta = document.createElement('div');
+                meta.className = 'small text-muted';
+                meta.textContent = `回覆類型：${r.replies.map((x) => x.type).join('、')}` + (r.addTags.length ? `｜自動貼標：${r.addTags.join(', ')}` : '');
+                left.append(kw, meta);
+                const badge = document.createElement('span');
+                badge.className = 'badge bg-primary rounded-pill';
+                badge.textContent = `${r.replies.length} 則`;
+                li.append(left, badge);
+                list.appendChild(li);
+            }
+            body.appendChild(list);
+        }
+
+        if (skipped.length > 0) {
+            const warn = document.createElement('div');
+            warn.className = 'alert alert-warning small mb-0';
+            const title = document.createElement('div');
+            title.className = 'fw-bold mb-1';
+            title.textContent = `略過 ${skipped.length} 個節點：`;
+            warn.appendChild(title);
+            for (const s of skipped) {
+                const row = document.createElement('div');
+                row.textContent = `• ${s.keyword}：${s.reason}`;
+                warn.appendChild(row);
+            }
+            body.appendChild(warn);
+        }
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'btn btn-secondary';
+        cancelBtn.setAttribute('data-bs-dismiss', 'modal');
+        cancelBtn.textContent = '關閉';
+        footer.appendChild(cancelBtn);
+
+        if (rules.length > 0) {
+            const publishBtn = document.createElement('button');
+            publishBtn.type = 'button';
+            publishBtn.className = 'btn btn-success';
+            publishBtn.textContent = `確認發佈 (${rules.length} 條)`;
+            publishBtn.onclick = async () => {
+                publishBtn.disabled = true;
+                publishBtn.textContent = '發佈中...';
+                let okCount = 0;
+                for (const rule of rules) {
+                    try {
+                        const res = await api.post('/keyword/save', rule);
+                        if (res && res.success) okCount++;
+                    } catch (err) {
+                        console.error('[FlowPublish] 發佈關鍵字失敗:', rule.keyword, err);
+                    }
+                }
+                await dataLoader.reloadData('keyword');
+                bsModal.hide();
+                if (okCount === rules.length) {
+                    toast.success(`已發佈 ${okCount} 條關鍵字規則並即時生效`);
+                } else {
+                    toast.warning(`已發佈 ${okCount} / ${rules.length} 條規則，部分失敗請查看主控台`);
+                }
+            };
+            footer.appendChild(publishBtn);
+        }
+
+        bsModal.show();
+    }
+
+    /**
+     * 路線 A：顯示目前 OA 的分眾圖文選單入口（含 IP 產品分眾如 ip:vip），可一鍵放上畫布展開
+     */
+    async showSegmentedEntriesModal() {
+        showLoader('載入分眾選單規則...');
+        try {
+            const [rules, richmenus] = await Promise.all([
+                dataLoader.reloadData('segmentedRules'),
+                dataLoader.loadRichmenus(),
+            ]);
+            const entries = summarizeSegmentedEntryRules(rules, richmenus);
+            const { bsModal, body, footer } = this._createDomModal('分眾圖文選單入口總覽', 'bi-layers text-info');
+
+            if (entries.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'alert alert-info mb-0';
+                empty.textContent = '目前尚未設定分眾圖文選單規則（所有好友皆顯示預設選單）。可至主後台「分眾圖文選單」新增標籤或產品分眾（例如 ip:vip）。';
+                body.appendChild(empty);
+            } else {
+                const list = document.createElement('div');
+                list.className = 'list-group';
+                for (const entry of entries) {
+                    const row = document.createElement('div');
+                    row.className = 'list-group-item d-flex justify-content-between align-items-center gap-2';
+
+                    const info = document.createElement('div');
+                    const line1 = document.createElement('div');
+                    const priBadge = document.createElement('span');
+                    priBadge.className = 'badge bg-dark me-2';
+                    priBadge.textContent = `#${entry.priority}`;
+                    const condBadge = document.createElement('span');
+                    condBadge.className = `badge me-2 ${entry.kind === 'segment' ? 'bg-info text-dark' : 'bg-secondary'}`;
+                    condBadge.textContent = entry.kind === 'segment' ? `產品分眾 ${entry.conditionText}` : `標籤 ${entry.conditionText}`;
+                    const menuName = document.createElement('strong');
+                    menuName.textContent = `→ ${entry.richMenuName}`;
+                    line1.append(priBadge, condBadge, menuName);
+                    info.appendChild(line1);
+
+                    const addBtn = document.createElement('button');
+                    addBtn.type = 'button';
+                    addBtn.className = 'btn btn-sm btn-outline-primary flex-shrink-0';
+                    addBtn.textContent = '放到畫布';
+                    addBtn.onclick = async () => {
+                        bsModal.hide();
+                        const cx = (this.container ? this.container.scrollLeft : 0) / (this.canvasZoom || 1) + 80 + this.nodes.length * 30;
+                        const cy = (this.container ? this.container.scrollTop : 0) / (this.canvasZoom || 1) + 120 + this.nodes.length * 25;
+                        const node = this.addNode('richmenu', { x: cx, y: cy });
+                        if (node) {
+                            const details = await dataLoader.loadRichmenuDetails(entry.richMenuId);
+                            if (details) {
+                                node.data = { ...node.data, ...details, richmenuId: details.richMenuId, label: `[${entry.conditionText}] ${details.name}` };
+                                const existingEl = document.getElementById(node.id);
+                                if (existingEl) existingEl.remove();
+                                this.renderNode(node);
+                                await this.expandRichmenuButtons(node);
+                                toast.success(`已將「${details.name}」放上畫布並展開按鈕`);
+                            }
+                        }
+                    };
+
+                    row.append(info, addBtn);
+                    list.appendChild(row);
+                }
+                body.appendChild(list);
+            }
+
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'btn btn-secondary';
+            closeBtn.setAttribute('data-bs-dismiss', 'modal');
+            closeBtn.textContent = '關閉';
+            footer.appendChild(closeBtn);
+            bsModal.show();
+        } catch (err) {
+            console.error('載入分眾規則失敗:', err);
+            toast.error('無法載入分眾選單規則');
+        } finally {
+            hideLoader();
+        }
+    }
+
+    /**
+     * 路線 A：顯示目前流程的版本歷史並支援一鍵還原
+     */
+    async showVersionHistoryModal() {
+        if (!this.flowId) {
+            toast.warning('請先儲存或載入一個流程，才能檢視版本歷史');
+            return;
+        }
+        showLoader('載入版本歷史...');
+        try {
+            const res = await api.get(`/flow/versions/${encodeURIComponent(this.flowId)}`);
+            const versions = Array.isArray(res?.versions) ? res.versions : [];
+            const { bsModal, body, footer } = this._createDomModal(`版本歷史（${this.flowName || this.flowId}）`, 'bi-clock-history text-primary');
+
+            if (versions.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'alert alert-info mb-0';
+                empty.textContent = '尚無歷史版本紀錄（每次儲存會自動保留 30 天快照）。';
+                body.appendChild(empty);
+            } else {
+                const list = document.createElement('div');
+                list.className = 'list-group';
+                for (const v of versions) {
+                    const row = document.createElement('div');
+                    row.className = 'list-group-item d-flex justify-content-between align-items-center gap-2';
+
+                    const info = document.createElement('div');
+                    const timeEl = document.createElement('div');
+                    timeEl.className = 'fw-semibold';
+                    timeEl.textContent = v.updatedAt ? new Date(v.updatedAt).toLocaleString('zh-TW') : v.timestamp;
+                    const meta = document.createElement('div');
+                    meta.className = 'small text-muted';
+                    meta.textContent = `${v.name || '未命名流程'}｜${v.nodeCount || 0} 節點 / ${v.edgeCount || 0} 連線`;
+                    info.append(timeEl, meta);
+
+                    const restoreBtn = document.createElement('button');
+                    restoreBtn.type = 'button';
+                    restoreBtn.className = 'btn btn-sm btn-outline-primary flex-shrink-0';
+                    restoreBtn.textContent = '還原此版本';
+                    restoreBtn.onclick = async () => {
+                        showLoader('還原版本中...');
+                        try {
+                            const snap = await api.get(`/flow/version/${encodeURIComponent(this.flowId)}/${encodeURIComponent(v.timestamp)}`);
+                            if (!snap?.flow) throw new Error('版本資料不存在');
+                            this.flowName = snap.flow.name || this.flowName;
+                            this.nodes = snap.flow.nodes || [];
+                            this.edges = snap.flow.edges || [];
+                            this.renderAll();
+                            this.isDirty = true;
+                            bsModal.hide();
+                            toast.success('已還原版本到畫布（按「儲存」可覆寫為最新版本）');
+                        } catch (err) {
+                            toast.error('還原版本失敗：' + (err.message || err));
+                        } finally {
+                            hideLoader();
+                        }
+                    };
+
+                    row.append(info, restoreBtn);
+                    list.appendChild(row);
+                }
+                body.appendChild(list);
+            }
+
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'btn btn-secondary';
+            closeBtn.setAttribute('data-bs-dismiss', 'modal');
+            closeBtn.textContent = '關閉';
+            footer.appendChild(closeBtn);
+            bsModal.show();
+        } catch (err) {
+            console.error('載入版本歷史失敗:', err);
+            toast.error('無法載入版本歷史');
+        } finally {
+            hideLoader();
+        }
+    }
 }
 
 // 匯出供全域使用
@@ -5186,8 +6065,20 @@ export async function pageInit() {
             }
         }
 
+        // API 要靠 LIFF 的 access token。這個分頁沒有登入時，後面每個請求都會 401，
+        // 與其跳出一串「登入已過期」，先講清楚怎麼做。
+        const isLocal = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+        let liffReady = false;
+        try { liffReady = typeof liff !== 'undefined' && liff.isLoggedIn(); } catch { liffReady = false; }
+        if (!isLocal && !liffReady) {
+            toast.warning('流程設計器沒有拿到登入資訊。請回到 LINE 管理後台重新整理（確認已登入）後，再從選單開啟流程設計器。');
+        }
+
         // 初始化選擇器
         await initializeFlowSelectors();
+
+        // 資料（Richmenu、Flex、Imagemap、關鍵字…）在 LIFF 初始化之後才載入，請求才會帶登入資訊
+        await dataLoader.loadAllData();
 
         // 檢查容器是否存在
         const container = document.getElementById('flow-canvas');
@@ -5197,6 +6088,7 @@ export async function pageInit() {
         }
 
         // 初始化 Flow Designer
+        installFlowEventBridge();
         window.flowDesigner = new FlowDesigner('flow-canvas');
 
         // 標記已初始化

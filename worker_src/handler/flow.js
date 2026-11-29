@@ -1,35 +1,64 @@
 import { jsonResponse } from "../lib/utils.js";
+import { BotKeys } from "../lib/kv_schema.js";
+import { resolveBotId } from "../lib/bot_context.js";
 
-// KV Key helpers
-// Naming pattern: flow_{userId}_{botId}_{flowId}
-//                 flow_list_{userId}_{botId}
-function flowKey(userId, botId, flowId) {
+const usableBotId = (v) => typeof v === "string" && v !== "" && v !== "default" && !v.includes(":");
+
+// Legacy KV Key helpers（向後相容舊流程，確保不遺失資料）
+function legacyFlowKey(userId, botId, flowId) {
     return `flow_${userId}_${botId}_${flowId}`;
 }
-function listKey(userId, botId) {
+function legacyListKey(userId, botId) {
     return `flow_list_${userId}_${botId}`;
 }
 
-// Get currently active botId from the session token key
+function flowKeyFor(userId, botId, flowId) {
+    return usableBotId(botId) ? BotKeys.flow(botId, flowId) : legacyFlowKey(userId, botId, flowId);
+}
+function listKeyFor(userId, botId) {
+    return usableBotId(botId) ? BotKeys.flowList(botId) : legacyListKey(userId, botId);
+}
+function versionPrefixFor(userId, botId, flowId) {
+    return usableBotId(botId) ? `bot:${botId}:flow_version:${flowId}:` : `flow_version_${userId}_${botId}_${flowId}_`;
+}
+function versionKeyFor(userId, botId, flowId, ts) {
+    return usableBotId(botId) ? BotKeys.flowVersion(botId, flowId, String(ts)) : `flow_version_${userId}_${botId}_${flowId}_${ts}`;
+}
+
+// 取得目前操作的 botId：優先 X-Bot-Id，其次透過 bot_context.resolveBotId 解析（支援多 OA 與團隊協作）
 async function getActiveBotId(request, env, userId) {
-    // Allow frontend to pass X-Bot-Id header explicitly
     const headerBot = request.headers.get("X-Bot-Id");
     if (headerBot) {
-        // Header may be percent-encoded (e.g. Chinese chars from test script)
         try { return decodeURIComponent(headerBot); } catch { return headerBot; }
     }
+    const resolved = await resolveBotId(env, userId);
+    if (resolved) return resolved;
+    return "default";
+}
 
-    // Fallback: read the user's currently selected project from KV
-    const tokenData = await env.KV_LINE_STORAGE.get(`token_${userId}`);
-    if (tokenData) {
-        try {
-            const parsed = JSON.parse(tokenData);
-            return parsed.currentProject || parsed.project || "default";
-        } catch {
-            return "default";
+async function readFlowRaw(env, userId, botId, flowId) {
+    const primary = await env.KV_LINE_STORAGE.get(flowKeyFor(userId, botId, flowId));
+    if (primary !== null) return primary;
+    if (usableBotId(botId)) {
+        const legacy = await env.KV_LINE_STORAGE.get(legacyFlowKey(userId, botId, flowId));
+        if (legacy !== null) return legacy;
+        return env.KV_LINE_STORAGE.get(legacyFlowKey(userId, "default", flowId));
+    }
+    return null;
+}
+
+async function readFlowIdList(env, userId, botId) {
+    const primaryRaw = await env.KV_LINE_STORAGE.get(listKeyFor(userId, botId));
+    const ids = new Set(primaryRaw ? JSON.parse(primaryRaw) : []);
+    if (usableBotId(botId)) {
+        for (const key of [legacyListKey(userId, botId), legacyListKey(userId, "default")]) {
+            const raw = await env.KV_LINE_STORAGE.get(key);
+            if (raw) {
+                for (const id of JSON.parse(raw)) ids.add(id);
+            }
         }
     }
-    return "default";
+    return Array.from(ids);
 }
 
 /**
@@ -72,24 +101,25 @@ export async function handleSaveFlow(request, env, userId) {
         return jsonResponse({ error: "Too many nodes (max 200)" }, 400);
     }
 
-    // Save the flow data
+    // Save the flow data (bot-scoped so team members share the same flows)
     await env.KV_LINE_STORAGE.put(
-        flowKey(userId, botId, flowId),
+        flowKeyFor(userId, botId, flowId),
         JSON.stringify(flowData)
     );
 
     // ✅ 保存版本歷史 (保留 30 天)
-    const versionKey = `flow_version_${userId}_${botId}_${flowId}_${Date.now()}`;
+    const versionKey = versionKeyFor(userId, botId, flowId, Date.now());
     await env.KV_LINE_STORAGE.put(versionKey, JSON.stringify(flowData), {
         expirationTtl: 60 * 60 * 24 * 30
     });
 
     // Update the list index
-    const listRaw = await env.KV_LINE_STORAGE.get(listKey(userId, botId));
+    const listKey = listKeyFor(userId, botId);
+    const listRaw = await env.KV_LINE_STORAGE.get(listKey);
     const list = listRaw ? JSON.parse(listRaw) : [];
     if (!list.includes(flowId)) {
         list.push(flowId);
-        await env.KV_LINE_STORAGE.put(listKey(userId, botId), JSON.stringify(list));
+        await env.KV_LINE_STORAGE.put(listKey, JSON.stringify(list));
     }
 
     return jsonResponse({ success: true, flowId, updatedAt: now });
@@ -101,13 +131,12 @@ export async function handleSaveFlow(request, env, userId) {
  */
 export async function handleListFlows(request, env, userId) {
     const botId = await getActiveBotId(request, env, userId);
-    const listRaw = await env.KV_LINE_STORAGE.get(listKey(userId, botId));
-    const ids = listRaw ? JSON.parse(listRaw) : [];
+    const ids = await readFlowIdList(env, userId, botId);
 
     // Fetch summary metadata for each flow
     const flows = await Promise.all(
         ids.map(async (id) => {
-            const raw = await env.KV_LINE_STORAGE.get(flowKey(userId, botId, id));
+            const raw = await readFlowRaw(env, userId, botId, id);
             if (!raw) return null;
             const { id: fid, name, updatedAt, createdAt, nodes, edges } =
                 JSON.parse(raw);
@@ -125,9 +154,12 @@ export async function handleListFlows(request, env, userId) {
     const validFlows = flows.filter(Boolean);
 
     // 自動清理孤兒 ID：若有 flowId 在 index 但 KV 已不存在，順帶更新 index
-    if (validFlows.length !== ids.length) {
+    const listKey = listKeyFor(userId, botId);
+    const primaryRaw = await env.KV_LINE_STORAGE.get(listKey);
+    const primaryIds = primaryRaw ? JSON.parse(primaryRaw) : [];
+    if (validFlows.length !== primaryIds.length && validFlows.length > 0) {
         const validIds = validFlows.map(f => f.id);
-        await env.KV_LINE_STORAGE.put(listKey(userId, botId), JSON.stringify(validIds));
+        await env.KV_LINE_STORAGE.put(listKey, JSON.stringify(validIds));
     }
 
     return jsonResponse({
@@ -142,7 +174,7 @@ export async function handleListFlows(request, env, userId) {
  */
 export async function handleGetFlow(request, env, userId, flowId) {
     const botId = await getActiveBotId(request, env, userId);
-    const raw = await env.KV_LINE_STORAGE.get(flowKey(userId, botId, flowId));
+    const raw = await readFlowRaw(env, userId, botId, flowId);
 
     if (!raw) {
         return jsonResponse({ error: "Flow not found" }, 404);
@@ -158,13 +190,22 @@ export async function handleGetFlow(request, env, userId, flowId) {
 export async function handleDeleteFlow(request, env, userId, flowId) {
     const botId = await getActiveBotId(request, env, userId);
 
-    await env.KV_LINE_STORAGE.delete(flowKey(userId, botId, flowId));
+    await env.KV_LINE_STORAGE.delete(flowKeyFor(userId, botId, flowId));
+    if (usableBotId(botId)) {
+        await env.KV_LINE_STORAGE.delete(legacyFlowKey(userId, botId, flowId));
+        await env.KV_LINE_STORAGE.delete(legacyFlowKey(userId, "default", flowId));
+    }
 
     // Remove from list index
-    const listRaw = await env.KV_LINE_STORAGE.get(listKey(userId, botId));
-    if (listRaw) {
-        const list = JSON.parse(listRaw).filter((id) => id !== flowId);
-        await env.KV_LINE_STORAGE.put(listKey(userId, botId), JSON.stringify(list));
+    const listKeys = usableBotId(botId)
+        ? [listKeyFor(userId, botId), legacyListKey(userId, botId), legacyListKey(userId, "default")]
+        : [listKeyFor(userId, botId)];
+    for (const lk of listKeys) {
+        const listRaw = await env.KV_LINE_STORAGE.get(lk);
+        if (listRaw) {
+            const list = JSON.parse(listRaw).filter((id) => id !== flowId);
+            await env.KV_LINE_STORAGE.put(lk, JSON.stringify(list));
+        }
     }
 
     return jsonResponse({ success: true, flowId });
@@ -172,13 +213,13 @@ export async function handleDeleteFlow(request, env, userId, flowId) {
 
 /**
  * GET /flow/versions/:flowId
- * Returns version history for a flow
+ * Returns version history for a flow (sorted newest first)
  */
 export async function handleListVersions(request, env, userId, flowId) {
     const botId = await getActiveBotId(request, env, userId);
-    const prefix = `flow_version_${userId}_${botId}_${flowId}_`;
+    const prefix = versionPrefixFor(userId, botId, flowId);
     const list = await env.KV_LINE_STORAGE.list({ prefix });
-    
+
     const versions = await Promise.all(
         list.keys.map(async (key) => {
             const raw = await env.KV_LINE_STORAGE.get(key.name);
@@ -188,12 +229,33 @@ export async function handleListVersions(request, env, userId, flowId) {
                 timestamp: key.name.replace(prefix, ''),
                 name: data.name,
                 nodeCount: (data.nodes || []).length,
+                edgeCount: (data.edges || []).length,
                 updatedAt: data.updatedAt
             };
         })
     );
-    
-    return jsonResponse({ success: true, versions: versions.filter(Boolean) });
+
+    const sorted = versions
+        .filter(Boolean)
+        .sort((a, b) => Number(b.timestamp) - Number(a.timestamp));
+
+    return jsonResponse({ success: true, versions: sorted });
+}
+
+/**
+ * GET /flow/version/:flowId/:timestamp
+ * Returns full snapshot of a specific version for restore
+ */
+export async function handleGetVersion(request, env, userId, flowId, timestamp) {
+    if (!/^\d+$/.test(timestamp)) {
+        return jsonResponse({ error: "Invalid version timestamp" }, 400);
+    }
+    const botId = await getActiveBotId(request, env, userId);
+    const raw = await env.KV_LINE_STORAGE.get(versionKeyFor(userId, botId, flowId, timestamp));
+    if (!raw) {
+        return jsonResponse({ error: "Version not found" }, 404);
+    }
+    return jsonResponse({ success: true, flow: JSON.parse(raw) });
 }
 
 /**
@@ -226,6 +288,12 @@ export function route(request, env, userId, pathname) {
     const versionsMatch = pathname.match(/^\/flow\/versions\/(.+)$/);
     if (versionsMatch && request.method === "GET") {
         return handleListVersions(request, env, userId, versionsMatch[1]);
+    }
+
+    // GET /flow/version/:id/:timestamp
+    const versionGetMatch = pathname.match(/^\/flow\/version\/([^/]+)\/(\d+)$/);
+    if (versionGetMatch && request.method === "GET") {
+        return handleGetVersion(request, env, userId, versionGetMatch[1], versionGetMatch[2]);
     }
 
     return jsonResponse({ error: "Invalid flow route" }, 404);

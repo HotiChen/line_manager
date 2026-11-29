@@ -8,6 +8,8 @@ import {
 import { getUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
 import { ApiClient as api } from '../helper/api.client.js';
+import { parseRichMenuCatalog } from '../helper/richmenu_catalog.js';
+import { formatFlowActionLabel } from '../helper/flow_bridge.js';
 
 /**
  * 流程設計器資料載入器
@@ -20,18 +22,23 @@ export class FlowDataLoader {
             flexMessages: null,
             imagemaps: null,
             keywords: null,
-            projects: null
+            projects: null,
+            productCatalog: null,
+            segmentedRules: null,
+            aliases: null
         };
         this.locks = {
             richmenus: false,
             flexMessages: false,
             imagemaps: false,
             keywords: false,
-            projects: false
+            projects: false,
+            productCatalog: false,
+            segmentedRules: false
         };
 
-        // 自動載入
-        this.loadAllData();
+        // 不在這裡自動載入：模組一載入就打 API 會比 pageInit 的 liff.init() 早，請求沒帶登入資訊 → 401。
+        // 由 flow_designer.js 的 pageInit 在 LIFF 初始化之後呼叫 loadAllData()。
     }
 
     /**
@@ -118,8 +125,11 @@ export class FlowDataLoader {
                 imageUrl = URL.createObjectURL(blob);
             }
 
+            const aliasList = await this.loadAliases();
+            const ownAlias = aliasList.find(a => a.richMenuId === richMenuId);
             const details = {
                 richMenuId: richMenuId,
+                alias: ownAlias ? ownAlias.richMenuAliasId : '',
                 name: metadata.name || richMenuId,
                 size: metadata.size || { width: 2500, height: 1686 },
                 chatBarText: metadata.chatBarText || '選單',
@@ -143,23 +153,10 @@ export class FlowDataLoader {
     }
 
     /**
-     * 取得 action 的顯示標籤
+     * 取得 action 的顯示標籤（支援 LM-4M 產品目錄反查）
      */
     getActionLabel(action) {
-        if (!action) return '未設定';
-
-        switch (action.type) {
-            case 'message':
-                return `💬 ${action.text?.substring(0, 15) || '訊息'}`;
-            case 'uri':
-                return `🔗 ${action.label || 'URL'}`;
-            case 'postback':
-                return `📦 ${action.label || 'Postback'}`;
-            case 'richmenuswitch':
-                return `🔄 ${action.label || '切換選單'}`;
-            default:
-                return action.type;
-        }
+        return formatFlowActionLabel(action, this.cache.productCatalog);
     }
 
     /**
@@ -313,6 +310,48 @@ export class FlowDataLoader {
         }
     }
 
+    async loadProductCatalog() {
+        if (this.cache.productCatalog) return this.cache.productCatalog;
+        if (this.locks.productCatalog) return { identityVerified: false, products: [] };
+        this.locks.productCatalog = true;
+        try {
+            const get = async (path, headers) => {
+                const res = await api.request('GET', path, null, { rawResponse: true, showErrorToast: false, customHeaders: headers });
+                return res.ok ? res.json() : null;
+            };
+            const team = await get('/team/members');
+            const botId = team && typeof team.botId === 'string' ? team.botId : null;
+            if (!botId) {
+                this.cache.productCatalog = { identityVerified: false, products: [] };
+                return this.cache.productCatalog;
+            }
+            const data = await get('/bridge/v1/admin/richmenu-catalog', { 'X-Bot-Id': botId });
+            this.cache.productCatalog = parseRichMenuCatalog(data);
+            return this.cache.productCatalog;
+        } catch {
+            this.cache.productCatalog = { identityVerified: false, products: [] };
+            return this.cache.productCatalog;
+        } finally {
+            this.locks.productCatalog = false;
+        }
+    }
+
+    async loadSegmentedRules() {
+        if (this.cache.segmentedRules) return this.cache.segmentedRules;
+        if (this.locks.segmentedRules) return [];
+        this.locks.segmentedRules = true;
+        try {
+            const res = await api.get('/richmenu/segmented/list', { showErrorToast: false });
+            this.cache.segmentedRules = (!res?.error && Array.isArray(res?.rules)) ? res.rules : [];
+            return this.cache.segmentedRules;
+        } catch {
+            this.cache.segmentedRules = [];
+            return [];
+        } finally {
+            this.locks.segmentedRules = false;
+        }
+    }
+
     /**
      * 清除快取
      */
@@ -322,7 +361,10 @@ export class FlowDataLoader {
             flexMessages: null,
             imagemaps: null,
             keywords: null,
-            projects: null
+            projects: null,
+            productCatalog: null,
+            segmentedRules: null,
+            aliases: null
         };
     }
 
@@ -346,6 +388,12 @@ export class FlowDataLoader {
             case 'project':
                 this.cache.projects = null;
                 return await this.loadProjects();
+            case 'productCatalog':
+                this.cache.productCatalog = null;
+                return await this.loadProductCatalog();
+            case 'segmentedRules':
+                this.cache.segmentedRules = null;
+                return await this.loadSegmentedRules();
             default:
                 console.warn('未知的資料類型:', type);
                 return [];
@@ -355,6 +403,27 @@ export class FlowDataLoader {
     /**
      * 載入所有必要資料（初始化用）
      */
+    /** 丟掉選單清單與別名快取，重新從 LINE 讀（在編輯器改過選單後用） */
+    async refreshRichmenuState() {
+        this.cache.richmenus = null;
+        this.cache.aliases = null;
+        const [richmenus, aliases] = await Promise.all([this.loadRichmenus(), this.loadAliases()]);
+        return { richmenus, aliases };
+    }
+
+    /** Rich Menu 別名（寫回 Rich Menu、改接到其他選單時要用） */
+    async loadAliases() {
+        if (this.cache.aliases) return this.cache.aliases;
+        try {
+            const data = await api.get('/alias/list');
+            this.cache.aliases = Array.isArray(data && data.aliases) ? data.aliases : [];
+        } catch (err) {
+            console.error('❌ 載入 Rich Menu 別名失敗:', err);
+            this.cache.aliases = [];
+        }
+        return this.cache.aliases;
+    }
+
     async loadAllData() {
 
         const results = await Promise.allSettled([
@@ -362,7 +431,10 @@ export class FlowDataLoader {
             this.loadFlexMessages(),
             this.loadImagemaps(),
             this.loadKeywords(),
-            this.loadProjects()
+            this.loadProjects(),
+            this.loadProductCatalog(),
+            this.loadSegmentedRules(),
+            this.loadAliases()
         ]);
 
         const summary = {
@@ -421,7 +493,7 @@ export class FlowDataLoader {
                 <div class="alert alert-warning">
                     <i class="${config.icon}"></i>
                     尚無可用的${config.title}
-                    <button class="btn btn-sm btn-primary mt-2" onclick="dataLoader.reloadData('${type}')">
+                    <button class="btn btn-sm btn-primary mt-2" data-fd-click="reloadData" data-fd-target="dataLoader" data-fd-args='["${type}"]'>
                         <i class="bi bi-arrow-clockwise"></i> 重新載入
                     </button>
                 </div>
@@ -450,7 +522,7 @@ export class FlowDataLoader {
 
         html += `
             </select>
-            <button class="btn btn-sm btn-outline-secondary w-100" onclick="dataLoader.reloadData('${type}')">
+            <button class="btn btn-sm btn-outline-secondary w-100" data-fd-click="reloadData" data-fd-target="dataLoader" data-fd-args='["${type}"]'>
                 <i class="bi bi-arrow-clockwise"></i> 重新載入
             </button>
         `;

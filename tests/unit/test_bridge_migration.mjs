@@ -317,6 +317,33 @@ describe('0006 遷移（LM-4B 事件轉發）', () => {
     });
 });
 
+describe('0008 遷移（LM-4M 選單能力目錄）', () => {
+    const file = () => readMigrations().find((m) => m.name === '0008_bridge_catalog.sql');
+
+    it('存在、沒有 IF NOT EXISTS；重複套用每一句都失敗且不影響資料', async () => {
+        assert.ok(file(), '缺 0008_bridge_catalog.sql');
+        assert.doesNotMatch(file().sql, /IF NOT EXISTS/i);
+        await d1.db.prepare("INSERT INTO products (product_id, name, secret_hash, redirect_uris, scopes, created_at, catalog_json) VALUES ('p','n','h','[]','[]',1,'{}')").run();
+        const stmts = splitStatements(file().sql);
+        assert.equal(stmts.length, 2);
+        for (const stmt of stmts) {
+            await assert.rejects(() => d1.db.prepare(stmt).run(), /duplicate column/i, stmt.slice(0, 40));
+        }
+        assert.equal((await d1.db.prepare('SELECT catalog_json AS c FROM products').first()).c, '{}');
+    });
+
+    it('只套用到 0007 的資料庫沒有 catalog_json', async () => {
+        const old = await createTestD1({ upTo: '0007' });
+        try {
+            const pCols = (await old.db.prepare('PRAGMA table_info(products)').all()).results.map((c) => c.name);
+            const lCols = (await old.db.prepare('PRAGMA table_info(links)').all()).results.map((c) => c.name);
+            assert.ok(!pCols.includes('catalog_json') && !lCols.includes('catalog_json'));
+        } finally {
+            await old.dispose();
+        }
+    });
+});
+
 describe('約束', () => {
     const ins = (sys = 's') => d1.db.prepare(
         "INSERT INTO systems (bot_id, system, name, scopes, created_by, created_at, updated_at) VALUES ('b', ?1, 'n', '[]', 'u', 1, 1)"

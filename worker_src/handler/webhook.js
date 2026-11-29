@@ -34,8 +34,31 @@ export async function handleWebhookRequest(request, env, ctx) {
             return new Response('Method Not Allowed', { status: 405 });
         }
 
+        // 先擋缺簽章與過大封包，避免未驗簽前就解析 JSON 或查詢 KV
+        const MAX_WEBHOOK_BYTES = 256 * 1024;
+        if (!request.headers.get('x-line-signature')) {
+            logger.error('SECURITY', '缺少 x-line-signature 標頭');
+            return new Response('Unauthorized', { status: 401 });
+        }
+        const declaredLen = Number(request.headers.get('content-length') || 0);
+        if (Number.isFinite(declaredLen) && declaredLen > MAX_WEBHOOK_BYTES) {
+            logger.warn('SECURITY', 'Webhook 請求超過長度上限');
+            return new Response('Payload Too Large', { status: 413 });
+        }
+
         const bodyText = await request.text();
-        const body = JSON.parse(bodyText);
+        if (bodyText.length > MAX_WEBHOOK_BYTES) {
+            logger.warn('SECURITY', 'Webhook 本文超過長度上限');
+            return new Response('Payload Too Large', { status: 413 });
+        }
+
+        let body;
+        try {
+            body = JSON.parse(bodyText);
+        } catch {
+            logger.warn('WEBHOOK', 'Webhook 本文不是合法 JSON');
+            return new Response('Bad Request', { status: 400 });
+        }
         logger.info('WEBHOOK', '收到 LINE Webhook 請求', { destination: body.destination });
 
         // 1. 簽章驗證

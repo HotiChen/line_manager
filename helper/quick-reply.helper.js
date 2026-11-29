@@ -9,6 +9,16 @@
  */
 
 import { messageTypeLabels, messageTypeActionSupport } from './message.helper.js';
+import {
+    EMPTY_CATALOG,
+    surfaceAllowsProduct,
+    findProductItem,
+    createProductActionPicker,
+} from './product_action.js';
+
+// 「產品功能」不是 LINE 的 action type，是已連結產品（LM-4M）註冊的動作的快選；
+// 選完存進去的是一般的 postback／uri action，重開時用 findProductItem 反查認回來。
+const PRODUCT_ACTION = { type: 'product', label: '產品功能', icon: '🧩', requiresIcon: false };
 
 // Quick Reply 支援的 Action 類型
 export const QUICK_REPLY_ACTIONS = [
@@ -37,7 +47,18 @@ const MAX_QUICK_REPLY_ITEMS = 13;
  * - 回傳建構完成且綁定事件的編輯器 DOM 節點
  */
 export function createQuickReplyEditor(options = {}) {
-    const { initialItems = [], onChange } = options;
+    const { initialItems = [], onChange, productCatalog = EMPTY_CATALOG } = options;
+
+    // 目錄是空的（Bridge 沒開、不是 owner、沒有已連結產品）就不顯示「產品功能」這個選項
+    const showProduct = surfaceAllowsProduct(productCatalog, 'quickReply');
+    const actionChoices = showProduct ? [...QUICK_REPLY_ACTIONS, PRODUCT_ACTION] : QUICK_REPLY_ACTIONS;
+
+    // 這顆按鈕在 UI 上算哪一種：存進去的是真正的 LINE action，所以要反查才知道它是不是產品功能
+    const uiTypeOf = (item) => {
+        if (item && item.__ui === 'product') return 'product';
+        if (showProduct && findProductItem(item && item.action, productCatalog, 'quickReply')) return 'product';
+        return item && item.action ? item.action.type : undefined;
+    };
 
     // 建立主容器
     const container = document.createElement('div');
@@ -79,7 +100,8 @@ export function createQuickReplyEditor(options = {}) {
 
     // 渲染單一項目
     function renderItem(item, index) {
-        const actionConfig = QUICK_REPLY_ACTIONS.find(a => a.type === item.action?.type) || QUICK_REPLY_ACTIONS[0];
+        const uiType = uiTypeOf(item);
+        const actionConfig = actionChoices.find(a => a.type === uiType) || actionChoices[0];
 
         const itemEl = document.createElement('div');
         itemEl.className = 'quick-reply-item card mb-2';
@@ -90,8 +112,8 @@ export function createQuickReplyEditor(options = {}) {
           <span class="drag-handle text-muted" style="cursor: grab;"><i class="bi bi-grip-vertical"></i></span>
           <span class="action-icon">${actionConfig.icon}</span>
           <select class="form-select form-select-sm action-type-select" style="width: 120px;">
-            ${QUICK_REPLY_ACTIONS.map(a => `
-              <option value="${a.type}" ${a.type === item.action?.type ? 'selected' : ''}>${a.icon} ${a.label}</option>
+            ${actionChoices.map(a => `
+              <option value="${a.type}" ${a.type === uiType ? 'selected' : ''}>${a.icon} ${a.label}</option>
             `).join('')}
           </select>
           <div class="action-fields flex-grow-1"></div>
@@ -104,14 +126,21 @@ export function createQuickReplyEditor(options = {}) {
 
         // 渲染 action 欄位
         const fieldsContainer = itemEl.querySelector('.action-fields');
-        renderActionFields(fieldsContainer, item.action || { type: 'message' }, index);
+        renderActionFields(fieldsContainer, item.action || { type: 'message' }, index, uiType);
 
         // Action 類型變更事件
         const typeSelect = itemEl.querySelector('.action-type-select');
         typeSelect.addEventListener('change', (e) => {
             const newType = e.target.value;
-            items[index].action = { type: newType };
-            renderActionFields(fieldsContainer, items[index].action, index);
+            if (newType === 'product') {
+                // 實際的 action 由選擇器填（它掛上去時就會 onChange 一次）
+                items[index].__ui = 'product';
+                items[index].action = {};
+            } else {
+                delete items[index].__ui;
+                items[index].action = { type: newType };
+            }
+            renderActionFields(fieldsContainer, items[index].action, index, newType);
             updateUI();
         });
 
@@ -126,8 +155,21 @@ export function createQuickReplyEditor(options = {}) {
     }
 
     // 渲染 action 欄位
-    function renderActionFields(container, action, index) {
+    function renderActionFields(container, action, index, uiType = action.type) {
         container.innerHTML = '';
+
+        if (uiType === 'product') {
+            container.appendChild(createProductActionPicker({
+                catalog: productCatalog,
+                surface: 'quickReply',
+                action,
+                onChange: (resolved) => {
+                    items[index].action = resolved || {};
+                    updateUI();
+                },
+            }));
+            return;
+        }
 
         switch (action.type) {
             case 'message':

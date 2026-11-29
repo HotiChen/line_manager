@@ -78,9 +78,12 @@ export async function formatReplyMessage(reply, env, userId) {
         }
 
         case 'imagemap': {
-            // 🧩 支援 Imagemap 重導向 (某些開發環境需要)
+            // LINE 會去抓 `baseUrl/<尺寸>`（/1040、/700…）。
+            // FEAT-012 之後我們自己的 /media/f/ 直接處理那些尾碼，不必再繞外部 worker；
+            // 舊的（WordPress 上的）圖片網址給不了那種路徑，所以維持原本的重導向。
             const baseUrl = reply.baseUrl || '';
-            const finalBaseUrl = baseUrl.startsWith('http')
+            const isOwnMedia = baseUrl.includes('/media/f/');
+            const finalBaseUrl = (baseUrl.startsWith('http') && !isOwnMedia)
                 ? "https://pinti-line-imagemap-url-redirect.hotichen.workers.dev/?uri=" + baseUrl.replace(/\.jpg$/, "")
                 : baseUrl;
 
@@ -99,9 +102,15 @@ export async function formatReplyMessage(reply, env, userId) {
     }
 }
 
+// LINE 的 imagemap 只接受這三種 action；放別的進去，**整則訊息**會被 400 拒收，
+// 客人什麼都看不到。參考 https://developers.line.biz/en/reference/messaging-api/#imagemap-message
+const IMAGEMAP_ACTION_TYPES = ['uri', 'message', 'clipboard'];
+
 /**
- * 正規化 Imagemap Actions (LINE 要求 type 為 message 或 uri)
- * 
+ * 正規化 Imagemap Actions：keyword 轉成 message，LINE 不接受的型別（例如 postback）直接丟掉。
+ *
+ * 丟掉而不是整則不送 —— 舊資料裡的一格 postback 不該讓整張圖文訊息發不出去。
+ *
  * Pre-conditions:
  * - 無特別限制
  */
@@ -111,13 +120,24 @@ export function normalizeImagemapActions(msg) {
     }
 
     const normalizedMsg = { ...msg };
-    normalizedMsg.actions = msg.actions.map(action => {
-        // 如果 type 是 keyword，轉為 message
-        if (action.type === 'keyword') {
-            return { ...action, type: 'message', text: action.text || action.keyword };
-        }
-        return action;
-    });
+    const dropped = [];
+    normalizedMsg.actions = msg.actions
+        .map(action => {
+            // 如果 type 是 keyword，轉為 message
+            if (action && action.type === 'keyword') {
+                return { ...action, type: 'message', text: action.text || action.keyword };
+            }
+            return action;
+        })
+        .filter(action => {
+            const ok = action && IMAGEMAP_ACTION_TYPES.includes(action.type);
+            if (!ok && action) dropped.push(action.type);
+            return ok;
+        });
+
+    if (dropped.length > 0) {
+        logger.warn('LINE_CLIENT', `Imagemap 有 ${dropped.length} 個 LINE 不支援的 action 被略過: ${dropped.join(', ')}`);
+    }
 
     return normalizedMsg;
 }

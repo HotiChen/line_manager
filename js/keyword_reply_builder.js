@@ -19,6 +19,7 @@ import { toast, withButtonLoading } from "../helper/toast.js";
 import { setInnerHTML } from "../helper/security.js";
 import { LoadingManager } from './shared/loader.js';
 import { showConfirm } from '../helper/modal.helper.js';
+import { pickKeywordStats, EMPTY_KEYWORD_STATS } from '../helper/keyword_stats.js';
 
 // 當前編輯的關鍵字（null 表示新增模式）
 let currentEditKeyword = null;
@@ -247,11 +248,13 @@ function renderSelectedReplies() {
     return;
   }
 
+  // 不能用 onclick="…"：這段 HTML 會經過 setInnerHTML（DOMPurify），行內事件屬性會被消毒掉，
+  // 按鈕畫得出來但按了沒反應。改成 data- 屬性 + 委派監聽。
   const repliesHTML = window.currentReplies.map((reply, index) => `
     <div class="reply-item">
       <span class="badge bg-secondary">${getMessageTypeIcon(reply.type)}</span>
       <span class="flex-grow-1">${formatMessagePreview(reply.type, reply)}</span>
-      <button type="button" class="btn btn-sm btn-outline-danger remove-btn" onclick="window.removeReply(${index})">
+      <button type="button" class="btn btn-sm btn-outline-danger remove-btn" data-remove-reply="${index}">
         <i class="bi bi-x"></i>
       </button>
     </div>
@@ -261,6 +264,17 @@ function renderSelectedReplies() {
     <div class="mb-2 text-muted small">已加入 ${window.currentReplies.length} 個回覆</div>
     ${repliesHTML}
   `);
+
+  // 監聽掛在容器上（容器本身不會被 setInnerHTML 換掉），所以只需要掛一次
+  if (!container.dataset.removeBound) {
+    container.dataset.removeBound = '1';
+    container.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-remove-reply]');
+      if (!btn || !container.contains(btn)) return;
+      const index = Number(btn.dataset.removeReply);
+      if (Number.isInteger(index)) removeReply(index);
+    });
+  }
 }
 
 /**
@@ -614,10 +628,10 @@ async function fetchKeywordReplyList(userId) {
 
 async function getKeywordStats(keyword) {
   try {
-    const json = await api.post('/keyword/stats', { keyword });
-    return json.data || { total: 0, thisMonth: 0, lastMonth: 0 };
+    // 後端回的是 { success, stats }，不是 { data } —— 讀錯欄位的話整排都會是 0
+    return pickKeywordStats(await api.post('/keyword/stats', { keyword }));
   } catch {
-    return { total: 0, thisMonth: 0, lastMonth: 0 };
+    return { ...EMPTY_KEYWORD_STATS };
   }
 }
 

@@ -35,7 +35,7 @@ LINE postback 的 `data` 上限為 300 字元。
 
 | 前綴 | 誰處理 | 範例 |
 |---|---|---|
-| `lm:<action>[?query]` | LM 自己 | `lm:reply?key=hours`(回關鍵字回覆 `hours`)、`lm:menu?tab=wedding`(切換 Rich Menu 分頁) |
+| `lm:<action>[?query]` | LM 自己 | `lm:reply?key=hours`(回關鍵字回覆 `hours`)、`lm:menu?tab=wedding`(切換 Rich Menu 分頁)、`lm:flex?id=<Flex ID 後段>`(直接回一則已存的 Flex；Flow Designer 寫回 Rich Menu 用) |
 | `px:<product_key>:<action>[?query]` | 轉給該產品(§B) | `px:ip:plans`、`px:ip:status`、`px:ip:plans?type=wedding` |
 | 沒有前綴 | 舊行為：`tag=`／`untag=` 自動標籤 | `tag=VIP` |
 

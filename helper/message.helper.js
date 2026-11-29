@@ -4,6 +4,13 @@ import { showLoader, hideLoader } from '../js/shared/loader.js';
 import { apiBase } from "../env/config.js";
 import { getAuthHeaders } from "./state.js";
 import { clampActionLabel } from "./action_label.js";
+import { messageOptionLabel } from "./message_label.js";
+import { ApiClient } from "./api.client.js";
+import {
+  flattenCatalogItems,
+  matchActionToCatalogItem,
+  describeUnavailableReason,
+} from "./richmenu_catalog.js";
 
 // 🎯 版本資訊
 export const HELPER_VERSION = "2.1.0"; // Bump version for refactoring
@@ -243,14 +250,44 @@ export async function saveRemoteMessages(msgType, messages, userId) {
 }
 
 // ☁️ 上傳圖片到 WordPress (接收 base64)
+/** 目前官方帳號的 botId（上傳要用）；一個頁面問一次就好 */
+let cachedUploadBotId = null;
+
+/**
+ * 取得目前操作的 botId，與其他頁面一樣來自 /team/members。
+ *
+ * @returns {Promise<string|null>} botId
+ */
+async function currentBotId() {
+  if (cachedUploadBotId) return cachedUploadBotId;
+  const res = await ApiClient.request("GET", "/team/members", null, { rawResponse: true, showErrorToast: false });
+  if (!res.ok) return null;
+  const team = await res.json();
+  cachedUploadBotId = team && typeof team.botId === "string" && team.botId !== "" ? team.botId : null;
+  return cachedUploadBotId;
+}
+
+/**
+ * 上傳圖片，回傳可以直接放進 LINE 訊息的絕對網址（FEAT-012）。
+ *
+ * 圖片進 LM 自己的 R2，由 `/media/f/<key>` 公開讀取。以前這裡是直接 POST 到 repo 外的
+ * `uploadimage2wordpress`（寫進 WordPress 媒體庫，而且那支沒有認證 —— SEC-008）。
+ * 伺服器不信任這裡送的檔名與型別：key 由它產生、型別看檔頭。
+ *
+ * @param {string} base64 圖片的 base64（可含 data URL 前綴）
+ * @param {string} filename 原始檔名，只作為紀錄用途
+ * @returns {Promise<string>} 圖片網址
+ */
 export async function uploadImage(base64, filename) {
   showLoader('上傳圖片中...');
   try {
-    // This API is external and doesn't use the standard apiClient headers/base_url
-    const response = await fetch("https://uploadimage2wordpress.hotichen.workers.dev/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ base64, filename }),
+    const botId = await currentBotId();
+    if (!botId) throw new Error("找不到目前的官方帳號，請重新整理後再試。");
+
+    const response = await ApiClient.request("POST", "/media/upload", { base64, filename }, {
+      rawResponse: true,
+      showErrorToast: false,
+      customHeaders: { "X-Bot-Id": botId },
     });
 
     if (!response.ok) {
@@ -329,31 +366,15 @@ export const messageTypeLabels = {
   datetimepicker: "日期時間選擇器",
   camera: "相機",
   cameraRoll: "相簿",
-  richmenuswitch: "Rich Menu切換"
+  richmenuswitch: "Rich Menu切換",
+  product: "產品功能（已連結產品）"
 };
 
-// 🔗 各訊息類型對應支援的 action type
-export const messageTypeActionSupport = {
-  flex: ["postback", "message", "uri", "keyword", "datetimepicker", "camera", "cameraRoll", "location", "richmenuswitch"],
-  imagemap: ["uri", "message", "keyword", "postback"],
-  richmenu: ["message", "uri", "keyword", "richmenuswitch"],
-  quickReply: ["postback", "message", "uri", "keyword", "datetimepicker", "camera", "cameraRoll", "location"],
-};
-
-// 📋 各 builder 支援的訊息類型清單
-const supportMap = {
-  keywords: ["text", "imagemap", "flex", "image", "uri", "postback"],
-  imagemap: ["uri", "keyword", "imagemap", "postback"],
-  richmenu: ["message", "keyword", "uri", "postback", "richmenuswitch"],
-  flex: ["message", "keyword", "uri", "postback", "imagemap", "datetimepicker", "camera", "cameraRoll", "location"],
-  welcome: ["message", "imagemap", "flex", "image", "uri", "postback"],
-  default: ["message", "uri", "postback"]
-};
-
-// 📌 查詢當前頁面支援的訊息類型
-export function getSupportedMsgTypes(builder) {
-  return supportMap[builder] || [];
-}
+// 🔗 類型表抽到 helper/message_types.js（純資料，可單元測試）；這裡再匯出維持相容。
+// 要 import 進來再 export：`export … from` 只轉出去，不會讓本檔案用得到這些名字
+// （generateReplyInputUI 自己就要用 getSupportedMsgTypes）。
+import { messageTypeActionSupport, supportMap, getSupportedMsgTypes } from "./message_types.js";
+export { messageTypeActionSupport, supportMap, getSupportedMsgTypes };
 
 // 📦 取得某個訊息類型的儲存清單（localStorage）
 export function getSavedMessages(msgType) {
@@ -458,7 +479,12 @@ export function waitForGlobalVar(varName, timeout = 5000) {
 // 🧩 產生動態訊息輸入 UI 區塊
 export async function generateReplyInputUI({ builder, userId, onSelect, initialReply = null, customData = {} }) {
   const types = getSupportedMsgTypes(builder);
-  const defaultType = initialReply ? initialReply.type : types[0];
+  const matchedProductItem = (builder === "richmenu" && initialReply && customData.productCatalog)
+    ? matchActionToCatalogItem(initialReply, customData.productCatalog)
+    : null;
+  const defaultType = matchedProductItem
+    ? "product"
+    : (initialReply ? initialReply.type : types[0]);
 
   const container = document.createElement("div");
   container.id = "reply-dynamic-fields";
@@ -471,8 +497,19 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
     opt.textContent = messageTypeLabels[type] || type;
     typeSelect.appendChild(opt);
   });
+  // 舊資料用的型別這個編輯器已經不再提供（例如圖文訊息的 postback，LINE 不接受）。
+  // 仍然列出來並標示，否則下拉會停在第一個選項，使用者一存檔就被默默換成別的型別。
+  const unsupportedType = (defaultType !== "product" && defaultType && !types.includes(defaultType))
+    ? defaultType
+    : null;
+  if (unsupportedType) {
+    const opt = document.createElement("option");
+    opt.value = unsupportedType;
+    opt.textContent = `${messageTypeLabels[unsupportedType] || unsupportedType}（LINE 不支援，請改選）`;
+    typeSelect.appendChild(opt);
+  }
   if (initialReply) {
-    typeSelect.value = initialReply.type;
+    typeSelect.value = defaultType;
   }
   container.appendChild(typeSelect);
 
@@ -480,7 +517,19 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
   container.appendChild(inputContainer);
 
   async function renderInputByType(selectedType, initialValue = null) {
-    inputContainer.innerHTML = "";
+    inputContainer.replaceChildren();
+
+    if (unsupportedType && selectedType === unsupportedType) {
+      const warn = document.createElement("div");
+      warn.className = "alert alert-warning small mb-0";
+      // 名稱照實際存的型別寫，不要寫死 —— 寫死會把「文字訊息」講成「訊息回傳」
+      const typeName = messageTypeLabels[unsupportedType] || unsupportedType;
+      warn.textContent = builder === "imagemap"
+        ? `這一格存的是「${typeName}」，但 LINE 的圖文訊息不接受這種動作，送出時整格會被略過。請改成「開啟網址」或「文字訊息」。`
+        : `這一格存的是「${typeName}」，這個編輯器已經不提供這個類型，請改選其他類型。`;
+      inputContainer.appendChild(warn);
+      return;
+    }
 
     if (["text", "uri", "message"].includes(selectedType)) {
       const input = document.createElement("input");
@@ -559,6 +608,106 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
       return;
     }
 
+    // LM-4M：從已連結產品（如 Image Picker）註冊的能力清單直接選用
+    if (selectedType === "product") {
+      const catalog = customData.productCatalog || { products: [] };
+      const allItems = flattenCatalogItems(catalog);
+      if (allItems.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "alert alert-info small mb-0";
+        empty.textContent = "目前沒有已連結產品註冊的可選功能。請先在「系統整合」確認已連結產品（例如 Image Picker）。";
+        inputContainer.appendChild(empty);
+        return;
+      }
+
+      const select = document.createElement("select");
+      select.className = "form-select main-reply-input";
+      select.dataset.productCatalog = "1";
+      select.dataset.catalogItems = JSON.stringify(allItems);
+
+      const kindText = { postback: "即時回覆", identity: "LINE 身分頁", uri: "開啟網頁" };
+      for (const prod of catalog.products || []) {
+        if (!prod.items || prod.items.length === 0) continue;
+        const group = document.createElement("optgroup");
+        group.label = prod.productName;
+        for (const it of prod.items) {
+          const opt = document.createElement("option");
+          opt.value = it.optionKey;
+          const tag = kindText[it.kind] || it.kind;
+          opt.textContent = `${it.label}（${tag}${it.available ? "" : "・尚未啟用"}）`;
+          group.appendChild(opt);
+        }
+        select.appendChild(group);
+      }
+
+      const initialMatch = initialValue ? matchActionToCatalogItem(initialValue, catalog) : null;
+      if (initialMatch) {
+        select.value = initialMatch.optionKey;
+      }
+
+      const detailBox = document.createElement("div");
+      detailBox.className = "mt-2";
+
+      const labelWrap = document.createElement("div");
+      labelWrap.className = "mt-2";
+      const labelTitle = document.createElement("label");
+      labelTitle.className = "form-label small text-muted mb-1";
+      labelTitle.textContent = "按鈕標籤（最多 20 字，無障礙讀屏與後台顯示用）";
+      const labelInput = document.createElement("input");
+      labelInput.type = "text";
+      labelInput.className = "form-control form-control-sm";
+      labelInput.id = "product-action-label-input";
+      labelInput.maxLength = 20;
+      labelWrap.append(labelTitle, labelInput);
+
+      const refreshDetail = (preserveCustomLabel) => {
+        detailBox.replaceChildren();
+        const picked = allItems.find((x) => x.optionKey === select.value) || allItems[0];
+        if (!picked) return;
+        if (!preserveCustomLabel) {
+          labelInput.value = picked.label || "";
+        }
+        if (picked.description) {
+          const desc = document.createElement("div");
+          desc.className = "form-text mb-1";
+          desc.textContent = picked.description;
+          detailBox.appendChild(desc);
+        }
+        if (!picked.available) {
+          const warn = document.createElement("div");
+          warn.className = "alert alert-warning small py-2 mb-0";
+          warn.textContent = describeUnavailableReason(picked.unavailableReason);
+          detailBox.appendChild(warn);
+        } else if (picked.lineAction) {
+          const meta = document.createElement("div");
+          meta.className = "small text-muted text-break";
+          meta.textContent = picked.lineAction.type === "postback"
+            ? `自動帶入回傳資料：${picked.lineAction.data}`
+            : `自動帶入網址：${picked.lineAction.uri}`;
+          detailBox.appendChild(meta);
+          if (typeof onSelect === "function") {
+            onSelect(picked.lineAction.type, {
+              ...picked.lineAction,
+              label: clampActionLabel(labelInput.value.trim()) || picked.lineAction.label,
+            });
+          }
+        }
+      };
+
+      if (initialMatch && initialValue && typeof initialValue.label === "string" && initialValue.label.trim() !== "") {
+        labelInput.value = initialValue.label.trim().slice(0, 20);
+        refreshDetail(true);
+      } else {
+        refreshDetail(false);
+      }
+
+      select.addEventListener("change", () => refreshDetail(false));
+      labelInput.addEventListener("input", () => refreshDetail(true));
+
+      inputContainer.append(select, detailBox, labelWrap);
+      return;
+    }
+
     // Rich Menu 的「訊息回傳」：沒有可挑的清單，直接填資料（例如 px:ip:plans，轉給產品用）
     if (selectedType === "postback" && builder === "richmenu") {
       const input = document.createElement("input");
@@ -603,7 +752,7 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
         const opt = document.createElement("option");
         const value = item.id || item.altText || item.title || item.label || item.keyword;
         opt.value = value;
-        opt.textContent = item.altText || item.title || item.label || item.id || item.keyword || "未命名";
+        opt.textContent = messageOptionLabel(item);
         select.appendChild(opt);
       });
 
@@ -726,6 +875,26 @@ export function getCurrentReplyInput() {
     }
   } else if (select) {
     value = select.value;
+    if (type === 'product' && select.dataset.productCatalog) {
+      let allItems = [];
+      try {
+        allItems = select.dataset.catalogItems ? JSON.parse(select.dataset.catalogItems) : [];
+      } catch {
+        allItems = [];
+      }
+      const picked = allItems.find((x) => x.optionKey === value);
+      if (!picked || !picked.available || !picked.lineAction) {
+        alert(describeUnavailableReason(picked && picked.unavailableReason));
+        return null;
+      }
+      const labelInput = inputContainer.querySelector("#product-action-label-input");
+      const customLabel = labelInput ? clampActionLabel(labelInput.value.trim()) : undefined;
+      item = {
+        ...picked.lineAction,
+        label: customLabel || picked.lineAction.label,
+      };
+      return { type: item.type, value, item };
+    }
     if (type === 'richmenuswitch') {
       const selectedOption = select.options[select.selectedIndex];
       item = {

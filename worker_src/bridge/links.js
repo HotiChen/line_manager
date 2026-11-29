@@ -39,10 +39,12 @@ import {
   BridgeDbError, createProduct, getProduct, createAuthCode, consumeAuthCode, createLinkWithKey, getLink,
   listLinksForBot, revokeLink, rotateLinkKey, writeAudit, updateProduct, getProductByKey,
   listEventFallbacks, putEventFallback, deleteEventFallback,
+  getLinkCatalogBundle, putLinkCatalog, listActiveCatalogLinksForBot, getIdentityChannel, takeToken,
 } from "./db.js";
 import { defer, captureLinkRecipients, captureReplacedRecipients, refreshRecipients } from "./segments.js";
 import { generateEventSecret, sealEventSecret, checkEventUrl } from "./events.js";
 import { validateContent, checkActionUrl } from "./content.js";
+import { validateCatalog, checkCatalogUrls, mergeCatalog, resolveBotCatalog } from "./catalog.js";
 
 export const AUTH_CODE_TTL_MS = 5 * 60 * 1000;
 const MAX_STATE_LENGTH = 256;
@@ -52,6 +54,7 @@ const MAX_REDIRECT_URIS = 10;
 const MAX_URL_DOMAINS = 20;
 const TOKEN_RATE_LIMIT = { limit: 30, windowSec: 60 };
 const ADMIN_RATE_LIMIT = { limit: 10, windowSec: 60 };
+const CATALOG_PUT_RATE_LIMIT = { cap: 30, windowMs: 60_000 };
 
 const PRODUCT_ID_RE = /^prd_[a-f0-9]{12}$/;
 const PRODUCT_KEY_RE = /^[a-z][a-z0-9]{1,15}$/;
@@ -238,12 +241,25 @@ function parseProductInput(body, env) {
   } else if (body.identity_return_uris !== undefined) {
     return { error: "identity_return_uris requires the identity:read scope" };
   }
-  return { value: { name, redirectUris, urlDomains, scopes: onlyLinkScopes(body.scopes), productKey, eventUrl, identityReturnUris } };
+
+  let catalog = null;
+  if (body.catalog !== undefined && body.catalog !== null) {
+    const checkedCat = validateCatalog(body.catalog, { productKey });
+    if (checkedCat.error) return { error: checkedCat.error };
+    const checkedUrls = checkCatalogUrls(checkedCat.value, urlDomains);
+    if (!checkedUrls.ok) return { error: "catalog uri item must be an https URL whose host is in url_domains" };
+    catalog = checkedUrls.value;
+  }
+
+  return { value: { name, redirectUris, urlDomains, scopes: onlyLinkScopes(body.scopes), productKey, eventUrl, identityReturnUris, catalog } };
 }
 
 /**
  * 營運密鑰認證（產品登記、產品更新共用）。未設定營運密鑰（或空字串）→ 整個端點不存在（fail-closed）。
  *
+ * @param {Request} request HTTP 請求
+ * @param {object} env Worker 環境綁定
+ * @param {string} method 預期 HTTP 方法
  * @returns {Promise<Response|null>} null = 通過
  */
 async function requireAdmin(request, env, method) {
@@ -268,7 +284,7 @@ async function handleRegisterProduct(request, env) {
   if (!body) return invalidRequest("Invalid JSON body");
   const parsed = parseProductInput(body, env);
   if (parsed.error) return invalidRequest(parsed.error);
-  const { name, redirectUris, urlDomains, scopes, productKey, eventUrl, identityReturnUris } = parsed.value;
+  const { name, redirectUris, urlDomains, scopes, productKey, eventUrl, identityReturnUris, catalog } = parsed.value;
 
   const idPart = randomHex(6);
   const productId = `prd_${idPart}`;
@@ -285,7 +301,7 @@ async function handleRegisterProduct(request, env) {
     }
   }
   const created = await createProduct(env, {
-    productId, name, secretHash: await sha256Hex(productSecret), redirectUris, urlDomains, scopes, productKey, eventUrl, eventSecretEnc, identityReturnUris,
+    productId, name, secretHash: await sha256Hex(productSecret), redirectUris, urlDomains, scopes, productKey, eventUrl, eventSecretEnc, identityReturnUris, catalog,
   });
   if (created.keyTaken) return invalidRequest("product_key is already in use");
   if (created.conflict) return bridgeError("INTERNAL", "Please retry");
@@ -296,6 +312,7 @@ async function handleRegisterProduct(request, env) {
     redirect_uris: redirectUris, url_domains: urlDomains, scopes, product_key: productKey,
     ...(eventUrl ? { event_url: eventUrl, event_signing_secret: eventSecret } : {}),
     ...(identityReturnUris ? { identity_return_uris: identityReturnUris } : {}),
+    ...(catalog ? { catalog } : {}),
   }, 201);
 }
 
@@ -304,6 +321,12 @@ async function handleRegisterProduct(request, env) {
  *   - product_key：只能從 NULL 設一次（同值冪等），全域唯一
  *   - scopes：只能增加（新集合必須包含舊的），限 LINK_SCOPES；既有連結不會自動取得新 scope（要重新授權）
  *   - url_domains：只能增加（新集合必須包含舊的）；同一個請求內的 event_url 可以用新增的網域
+ *   - catalog（LM-4M）：產品預設選單目錄（傳 null 可清除）
+ *
+ * @param {Request} request HTTP 請求
+ * @param {object} env Worker 環境綁定
+ * @param {string} productId 產品代號
+ * @returns {Promise<Response>} HTTP 回應
  */
 async function handleUpdateProduct(request, env, productId) {
   const denied = await requireAdmin(request, env, "PATCH");
@@ -374,6 +397,17 @@ async function handleUpdateProduct(request, env, productId) {
   if (wantsIdentity && !(identityReturnUris ?? product.identityReturnUris).length) return invalidRequest("identity:read requires identity_return_uris");
   if (!wantsIdentity && identityReturnUris) return invalidRequest("identity_return_uris requires the identity:read scope");
 
+  let catalog;
+  if (body.catalog === null) {
+    catalog = null;
+  } else if (body.catalog !== undefined) {
+    const checkedCat = validateCatalog(body.catalog, { productKey: finalKey });
+    if (checkedCat.error) return invalidRequest(checkedCat.error);
+    const checkedUrls = checkCatalogUrls(checkedCat.value, finalUrlDomains);
+    if (!checkedUrls.ok) return invalidRequest("catalog uri item must be an https URL whose host is in url_domains");
+    catalog = checkedUrls.value;
+  }
+
   let eventSecret = null;
   let eventSecretEnc = null;
   if (body.rotate_event_secret === true || (wantsEvents && !product.eventSecretEnc)) {
@@ -385,11 +419,11 @@ async function handleUpdateProduct(request, env, productId) {
       return bridgeError("INTERNAL", "event_secret_not_configured", { status: 503 });
     }
   }
-  if (productKey === null && scopes === null && urlDomains === null && eventUrl === null && eventSecretEnc === null && identityReturnUris === null) {
-    return invalidRequest("Nothing to update (product_key, scopes, url_domains, event_url, identity_return_uris or rotate_event_secret)");
+  if (productKey === null && scopes === null && urlDomains === null && eventUrl === null && eventSecretEnc === null && identityReturnUris === null && catalog === undefined) {
+    return invalidRequest("Nothing to update (product_key, scopes, url_domains, event_url, identity_return_uris, catalog or rotate_event_secret)");
   }
 
-  const updated = await updateProduct(env, { productId, productKey, scopes, urlDomains, eventUrl, eventSecretEnc, identityReturnUris });
+  const updated = await updateProduct(env, { productId, productKey, scopes, urlDomains, eventUrl, eventSecretEnc, identityReturnUris, catalog });
   if (updated.keyTaken) return invalidRequest("product_key is already in use");
   if (updated.keyLocked) return invalidRequest("product_key cannot be changed once set");
   if (updated.notFound) return notFound("Product not found");
@@ -401,7 +435,7 @@ async function handleUpdateProduct(request, env, productId) {
   const fresh = await getProduct(env, productId);
   return json({
     product_id: productId, name: fresh.name, product_key: fresh.productKey, scopes: fresh.scopes, event_url: fresh.eventUrl,
-    identity_return_uris: fresh.identityReturnUris, url_domains: fresh.urlDomains,
+    identity_return_uris: fresh.identityReturnUris, url_domains: fresh.urlDomains, catalog: fresh.catalog,
     ...(eventSecret ? { event_signing_secret: eventSecret } : {}),
   });
 }
@@ -745,6 +779,72 @@ async function handleFallbackDelete(request, env) {
   return noContent(); // 本來就沒有也是 204（冪等）
 }
 
+// ── 選單能力目錄（LM-4M：產品端連結金鑰 + 後台 Rich Menu 載入）──
+
+async function handleGetLinkCatalog(request, env, principal, linkId) {
+  if (!ownLink(principal, linkId)) return notFound("Link not found");
+  const bundle = await getLinkCatalogBundle(env, principal.linkId);
+  if (!bundle) return notFound("Link not found");
+  return json(mergeCatalog(bundle.productCatalog, bundle.linkCatalog));
+}
+
+async function handlePutLinkCatalog(request, env, principal, linkId) {
+  if (!ownLink(principal, linkId)) return notFound("Link not found");
+  const limited = await takeToken(env, {
+    key: `lnkcat.${principal.linkId}`,
+    windowMs: CATALOG_PUT_RATE_LIMIT.windowMs,
+    cap: CATALOG_PUT_RATE_LIMIT.cap,
+  });
+  if (!limited.allowed) return rateLimited(limited.resetAt);
+
+  const body = await readJsonBody(request);
+  if (!body) return invalidRequest("Invalid JSON body");
+
+  const bundle = await getLinkCatalogBundle(env, principal.linkId);
+  if (!bundle) return bridgeError("LINK_REVOKED", "Link is revoked");
+
+  const checked = validateCatalog(body, { productKey: bundle.productKey });
+  if (checked.error) return invalidRequest(checked.error);
+  const checkedUrls = checkCatalogUrls(checked.value, bundle.urlDomains);
+  if (!checkedUrls.ok) {
+    return bridgeError("INVALID_URL_DOMAIN", "catalog uri item must be an https URL on a domain registered for this product");
+  }
+
+  const saved = await putLinkCatalog(env, {
+    linkId: principal.linkId,
+    botId: principal.botId,
+    catalog: checkedUrls.value,
+  });
+  if (!saved) return bridgeError("LINK_REVOKED", "Link is revoked");
+
+  await audit(env, {
+    actorType: "service_key",
+    actorId: principal.linkId,
+    botId: principal.botId,
+    action: "link_catalog_updated",
+    detail: {
+      product_id: principal.productId,
+      link_id: principal.linkId,
+      count: checkedUrls.value.items.length,
+    },
+  });
+  return noContent();
+}
+
+async function handleAdminRichMenuCatalog(request, env) {
+  if (request.method !== "GET") return notFound();
+  const user = await requireUser(request, env);
+  if (user.response) return user.response;
+  const resolved = await resolveOwnedBot(request, env, user.userId);
+  if (resolved.response) return resolved.response;
+
+  const [links, identityChannel] = await Promise.all([
+    listActiveCatalogLinksForBot(env, resolved.bot.botId),
+    getIdentityChannel(env, resolved.bot.botId),
+  ]);
+  return json(resolveBotCatalog({ links, identityChannel }));
+}
+
 // ── 路由 ──
 
 function decodeSegment(raw) {
@@ -768,6 +868,7 @@ async function dispatch(request, env, pathname, ctx) {
       return productId === null ? notFound() : handleUpdateProduct(request, env, productId);
     }
     if (n === 4 && a === "links" && method === "GET") return handleAdminList(request, env);
+    if (n === 4 && a === "richmenu-catalog" && method === "GET") return handleAdminRichMenuCatalog(request, env);
     if (n === 4 && a === "event-fallbacks") {
       if (method === "GET") return handleFallbackList(request, env);
       if (method === "PUT") return handleFallbackPut(request, env);
@@ -795,6 +896,11 @@ async function dispatch(request, env, pathname, ctx) {
     if (n === 4 && method === "GET") return withLink(handleGetLink, "link:manage")(request, env, linkId);
     if (n === 4 && method === "DELETE") return withLink(handleDeleteOwnLink, "link:manage")(request, env, linkId, ctx);
     if (n === 5 && b === "rotate-key" && method === "POST") return withLink(handleRotateOwnKey, "link:manage")(request, env, linkId);
+    if (n === 5 && b === "catalog") {
+      if (method === "GET") return withLink(handleGetLinkCatalog, "link:manage")(request, env, linkId);
+      if (method === "PUT") return withLink(handlePutLinkCatalog, "link:manage")(request, env, linkId);
+      return notFound();
+    }
     return notFound();
   }
 

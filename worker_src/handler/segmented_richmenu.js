@@ -48,5 +48,5 @@ export function route(request, env, ownerId, pathname) {
     if (pathname === "/richmenu/segmented/list" && request.method === "GET") {
         return handleGetSegmentedRules(env, ownerId);
     }
-    return null;
+    return jsonResponse({ success: false, error: "Not Found" }, 404);
 }

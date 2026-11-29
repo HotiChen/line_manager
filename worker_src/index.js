@@ -18,6 +18,7 @@ import { openBotStore } from "./lib/bot_store.js";
 import { normalizeMount, stripMount } from "./lib/mount.js";
 import { getMessageStats } from "./lib/message_stats.js";
 import { withFrameProtection } from "./lib/frame_guard.js";
+import { withAssetCacheHeaders } from "./lib/asset_cache.js";
 
 
 import * as tokenHandlers from "./handler/token.js";
@@ -30,6 +31,7 @@ import * as webhookHandlers from "./handler/webhook.js";
 import * as segmentedRichMenuHandlers from "./handler/segmented_richmenu.js";
 import { handleTagQueue } from "./queue/tag_consumer.js";
 import * as TierHandler from "./handler/tier.js";
+import * as mediaHandlers from "./handler/media.js";
 import * as FlowHandler from "./handler/flow.js";
 import { isBridgePath, isBridgeEnabled, handleBridge } from "./bridge/index.js";
 
@@ -78,6 +80,7 @@ export default {
       pathname.startsWith("/tag") ||
       pathname.startsWith("/keyword") ||
       pathname.startsWith("/image") ||
+      pathname.startsWith("/media") ||
       pathname.startsWith("/team") ||
       pathname.startsWith("/user/bot") ||
       pathname.startsWith("/quickreply") ||
@@ -96,18 +99,24 @@ export default {
     if (!isApiRequest) {
       try {
         return withFrameProtection(
-          await getAssetFromKV(
-            { request: assetRequest, waitUntil: ctx.waitUntil.bind(ctx) },
-            { ASSET_NAMESPACE: env.__STATIC_CONTENT, ASSET_MANIFEST: assetManifest }
+          withAssetCacheHeaders(
+            await getAssetFromKV(
+              { request: assetRequest, waitUntil: ctx.waitUntil.bind(ctx) },
+              { ASSET_NAMESPACE: env.__STATIC_CONTENT, ASSET_MANIFEST: assetManifest }
+            ),
+            pathname
           ),
           pathname
         );
       } catch (e) {
         // 如果找不到靜態資源，且不是 API，則回傳 index.html (SPA routing)
         try {
-          return await getAssetFromKV(
-            { request: new Request(`${url.origin}/index.html`), waitUntil: ctx.waitUntil.bind(ctx) },
-            { ASSET_NAMESPACE: env.__STATIC_CONTENT, ASSET_MANIFEST: assetManifest }
+          return withAssetCacheHeaders(
+            await getAssetFromKV(
+              { request: new Request(`${url.origin}/index.html`), waitUntil: ctx.waitUntil.bind(ctx) },
+              { ASSET_NAMESPACE: env.__STATIC_CONTENT, ASSET_MANIFEST: assetManifest }
+            ),
+            "/index.html"
           );
         } catch (e2) {
           return new Response("Not Found", { status: 404 });
@@ -164,6 +173,8 @@ export default {
     }
 
     // 將路由導向對應的模組
+    // FEAT-012：圖片。/media/upload 已經過上面的認證；/media/f/ 是公開讀取（LINE 自己來抓）
+    if (pathname.startsWith("/media")) return mediaHandlers.route(request, env, userId, pathname);
     if (pathname.startsWith("/token")) return tokenHandlers.route(request, env, userId, pathname);
     if (pathname.startsWith("/richmenu/segmented")) return segmentedRichMenuHandlers.route(request, env, userId, pathname);
     if (pathname.startsWith("/richmenu")) return richmenuHandlers.route(request, env, userId, pathname);

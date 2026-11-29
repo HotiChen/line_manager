@@ -296,3 +296,18 @@ describe('LM-4B 事件轉發（x-lm-events）', () => {
         assert.ok(validateNotification({ ...base, title: 't'.repeat(41), body: 'b' }).error);
     });
 });
+
+describe('LM-4M 選單能力目錄（Catalog）規格與實作一致', () => {
+    it('CatalogInput／CatalogItem／CatalogSegment 的上限與 pattern 與 catalog.js 一致', async () => {
+        const catMod = await import('../../worker_src/bridge/catalog.js');
+        assert.equal(schemas.CatalogInput.properties.items.maxItems, catMod.MAX_CATALOG_ITEMS);
+        assert.equal(schemas.CatalogInput.properties.segments.maxItems, catMod.MAX_CATALOG_SEGMENTS);
+        assert.deepEqual(sorted(schemas.CatalogItem.properties.kind.enum), sorted(catMod.CATALOG_KINDS));
+        assert.equal(schemas.CatalogItem.properties.id.pattern, catMod.CATALOG_ID_RE.source);
+        assert.equal(schemas.CatalogItem.properties.action.pattern, catMod.CATALOG_ACTION_RE.source);
+        assert.equal(schemas.CatalogItem.properties.label.maxLength, catMod.MAX_ITEM_LABEL);
+        assert.equal(schemas.CatalogItem.properties.description.maxLength, catMod.MAX_ITEM_DESCRIPTION);
+        assert.equal(schemas.CatalogSegment.properties.segment.pattern, catMod.CATALOG_SEGMENT_RE.source);
+        assert.equal(schemas.CatalogSegment.properties.label.maxLength, catMod.MAX_SEGMENT_LABEL);
+    });
+});

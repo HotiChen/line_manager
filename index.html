@@ -331,6 +331,7 @@
       </svg>
     </button>
     <span class="mobile-topbar-title"><span>LINE</span> 管理後台</span>
+    <span class="ms-auto small text-secondary text-truncate" id="mobile-topbar-page-title" style="max-width: 45%;"></span>
   </header>
   <div class="mobile-nav-backdrop" id="mobile-nav-backdrop"></div>
 
@@ -363,8 +364,8 @@
         </select>
       </div>
 
-      <!-- Project Selector (Placeholder for future) -->
-      <div class="selector-group">
+      <!-- Project Selector (Placeholder for future; hidden until implemented) -->
+      <div class="selector-group d-none">
         <div class="selector-label">專案</div>
         <select id="project-select-sidebar" class="form-select">
           <option value="">全部資源</option>
@@ -408,8 +409,7 @@
           <div class="text-muted border-top pt-2 fw-semibold small">流程設計</div>
         </li>
         <li class="nav-item">
-          <a href="./pages/flow_designer_full.html" target="_blank" class="nav-link"
-            onclick="(function(e){ const uid = localStorage.getItem('linebot_userId'); if(uid){ e.preventDefault(); window.open('./pages/flow_designer_full.html?userId=' + encodeURIComponent(uid), '_blank'); } })(event)">
+          <a href="./pages/flow_designer_full.html" target="_blank" rel="noopener noreferrer" class="nav-link">
             <i class="bi bi-diagram-3 me-2"></i>視覺化流程設計
             <i class="bi bi-box-arrow-up-right ms-1 text-muted" style="font-size: 0.8em;"></i>
           </a>

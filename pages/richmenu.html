@@ -146,21 +146,28 @@
               <canvas id="uploaded-image-canvas"></canvas>
             </div>
 
-            <h5>選擇的區域</h5>
-            <table class="table table-bordered" id="areas-table">
-              <thead>
-                <tr>
-                  <th class="text-center" style="width:60px;">#</th>
-                  <th style="width:150px;">座標與尺寸</th>
-                  <th style="width:130px;">類型</th>
-                  <th style="min-width:250px;">內容</th>
-                  <th class="text-center" style="width:120px;">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <!-- 區域資料將由 JS 動態填入 -->
-              </tbody>
-            </table>
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+              <h5 class="mb-0">選擇的區域</h5>
+              <div class="d-flex flex-wrap align-items-center gap-1" id="richmenu-preset-bar">
+                <span class="small text-muted me-1"><i class="bi bi-grid-3x2-gap"></i> 一鍵套用版型：</span>
+              </div>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-bordered" id="areas-table">
+                <thead>
+                  <tr>
+                    <th class="text-center" style="width:60px;">#</th>
+                    <th style="width:150px;">座標與尺寸</th>
+                    <th style="width:130px;">類型</th>
+                    <th style="min-width:250px;">內容</th>
+                    <th class="text-center" style="width:120px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <!-- 區域資料將由 JS 動態填入 -->
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>

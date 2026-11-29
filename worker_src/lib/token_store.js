@@ -23,7 +23,7 @@
  *   access_tokens_${userId} = { [project]: { token, destination, displayName } }
  *   current_token_${userId} = project 名稱
  */
-import { V1Keys } from './kv_schema.js';
+import { BotKeys, UserKeys, V1Keys } from './kv_schema.js';
 import { decryptToken, encryptToken } from './token_crypto.js';
 
 /**
@@ -48,6 +48,34 @@ async function readMap(env, userId) {
 }
 
 /**
+ * 若使用者是被邀請加入團隊的成員（自己名下沒有 access_tokens），
+ * 依 user:${userId}:bots.currentBotId 查核 permissions 確認其為該 OA 成員後，
+ * 改由該 OA 擁有者的 access_tokens 解密取得 Token。
+ */
+async function getSharedBotAccessToken(env, userId) {
+    if (!userId || typeof userId !== 'string' || userId.includes(':')) return null;
+    try {
+        const userBots = await env.KV_LINE_STORAGE.get(UserKeys.bots(userId), { type: 'json' });
+        const botId = userBots && typeof userBots.currentBotId === 'string' ? userBots.currentBotId : null;
+        if (!botId || botId.includes(':')) return null;
+
+        const permissions = await env.KV_LINE_STORAGE.get(BotKeys.permissions(botId), { type: 'json' });
+        const isMember = permissions && Array.isArray(permissions.users)
+            && permissions.users.some(u => u && u.userId === userId);
+        if (!isMember) return null;
+
+        const ownerId = (await env.KV_LINE_STORAGE.get(BotKeys.owner(botId)))
+            || (await env.KV_LINE_STORAGE.get(V1Keys.destinationUser(botId)));
+        if (!ownerId || ownerId === userId) return null;
+
+        const found = await getAccessTokenForDestination(env, ownerId, botId);
+        return found.token;
+    } catch {
+        return null;
+    }
+}
+
+/**
  * 當前選定專案的 access token（已解密）。
  *
  * @param {Object} env
@@ -56,8 +84,11 @@ async function readMap(env, userId) {
  */
 export async function getCurrentAccessToken(env, userId) {
     const project = await env.KV_LINE_STORAGE.get(V1Keys.currentToken(userId));
-    if (!project) return null;
-    return getAccessTokenForProject(env, userId, project);
+    if (project) {
+        const ownToken = await getAccessTokenForProject(env, userId, project);
+        if (ownToken) return ownToken;
+    }
+    return getSharedBotAccessToken(env, userId);
 }
 
 /**

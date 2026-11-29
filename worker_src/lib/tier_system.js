@@ -97,11 +97,15 @@ export async function getTierStatistics(store) {
         stats[t.id] = { name: t.name, icon: t.icon, count: 0 };
     }
 
-    for (const memberId of memberIds) {
-        const profile = await store.get('member', memberId);
-        const tierId = profile?.tier || 0;
-        if (stats[tierId]) {
-            stats[tierId].count++;
+    const BATCH_SIZE = 50;
+    for (let i = 0; i < memberIds.length; i += BATCH_SIZE) {
+        const chunk = memberIds.slice(i, i + BATCH_SIZE);
+        const profiles = await Promise.all(chunk.map(id => store.get('member', id)));
+        for (const profile of profiles) {
+            const tierId = profile?.tier || 0;
+            if (stats[tierId]) {
+                stats[tierId].count++;
+            }
         }
     }
 

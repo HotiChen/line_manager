@@ -100,8 +100,15 @@ export async function handleRemoveMember(request, env, userId, botId, role) {
 export async function handleGenerateInvite(request, env, userId, botId, role) {
     const { inviteRole = "member", expiresInHours = 24, targetBotIds = [] } = await request.json();
 
+    if (inviteRole !== "member" && inviteRole !== "owner") {
+        return jsonResponse({ error: "Invalid inviteRole: must be 'owner' or 'member'" }, 400);
+    }
+    if (!Number.isInteger(expiresInHours) || expiresInHours < 1 || expiresInHours > 168) {
+        return jsonResponse({ error: "Invalid expiresInHours: must be an integer between 1 and 168" }, 400);
+    }
+
     // 如果沒有指定 targetBotIds，則預設使用當前 botId (單一專案模式)
-    const botIds = targetBotIds.length > 0 ? targetBotIds : [botId];
+    const botIds = Array.isArray(targetBotIds) && targetBotIds.length > 0 ? targetBotIds : [botId];
 
     // ✅ 嚴格驗證使用者是否擁有所有 Bot 的 Owner 權限
     for (const targetBotId of botIds) {

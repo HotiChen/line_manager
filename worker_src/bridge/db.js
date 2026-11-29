@@ -289,6 +289,8 @@ function rowToProduct(row) {
     const v = parseJson(text, []);
     return Array.isArray(v) ? v : [];
   };
+  const rawCatalog = row.catalog_json ? parseJson(row.catalog_json, null) : null;
+  const catalog = rawCatalog && typeof rawCatalog === "object" && !Array.isArray(rawCatalog) ? rawCatalog : null;
   return {
     productId: row.product_id,
     name: row.name,
@@ -302,23 +304,26 @@ function rowToProduct(row) {
     eventUrl: row.event_url ?? null,
     eventSecretEnc: row.event_secret_enc ?? null,
     identityReturnUris: asList(row.identity_return_uris),
+    catalog,
   };
 }
 
 /**
  * 登記產品。product_id 撞主鍵 → {created:false, conflict:true}。
  *
- * @returns {Promise<{created: true} | {created: false, conflict: true}>}
+ * @param {object} env Worker 環境綁定
+ * @param {object} opts 產品資料
+ * @returns {Promise<{created: true} | {created: false, conflict?: true, keyTaken?: true}>} 建立結果
  */
-export async function createProduct(env, { productId, name, secretHash, redirectUris, urlDomains, scopes, productKey = null, eventUrl = null, eventSecretEnc = null, identityReturnUris = null, now = Date.now() }) {
+export async function createProduct(env, { productId, name, secretHash, redirectUris, urlDomains, scopes, productKey = null, eventUrl = null, eventSecretEnc = null, identityReturnUris = null, catalog = null, now = Date.now() }) {
   return withDb(env, async (db) => {
     try {
       await db
         .prepare(
-          `INSERT INTO products (product_id, name, secret_hash, redirect_uris, url_domains, scopes, disabled, created_at, product_key, event_url, event_secret_enc, identity_return_uris)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11)`
+          `INSERT INTO products (product_id, name, secret_hash, redirect_uris, url_domains, scopes, disabled, created_at, product_key, event_url, event_secret_enc, identity_return_uris, catalog_json)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12)`
         )
-        .bind(productId, name, secretHash, JSON.stringify(redirectUris), JSON.stringify(urlDomains ?? []), JSON.stringify(scopes), now, productKey, eventUrl, eventSecretEnc, identityReturnUris ? JSON.stringify(identityReturnUris) : null)
+        .bind(productId, name, secretHash, JSON.stringify(redirectUris), JSON.stringify(urlDomains ?? []), JSON.stringify(scopes), now, productKey, eventUrl, eventSecretEnc, identityReturnUris ? JSON.stringify(identityReturnUris) : null, catalog ? JSON.stringify(catalog) : null)
         .run();
     } catch (err) {
       const msg = String(err && err.message);
@@ -331,12 +336,15 @@ export async function createProduct(env, { productId, name, secretHash, redirect
 }
 
 /**
- * 營運更新產品（LM-4D；LM-4B 加 event_url 與 event_secret_enc、LM-4C 加 identity_return_uris、url_domains（只增不減由呼叫端確保），只覆蓋有給的欄位）：product_key 只能從 NULL 設一次（同值視為冪等），scopes 由呼叫端確保只增不減。
+ * 營運更新產品（LM-4D；LM-4B 加 event_url 與 event_secret_enc、LM-4C 加 identity_return_uris、LM-4M 加 catalog，只覆蓋有給的欄位）：product_key 只能從 NULL 設一次（同值視為冪等），scopes 由呼叫端確保只增不減。
  * product_key 撞到別的產品 → {updated:false, keyTaken:true}；已有不同的 product_key → {updated:false, keyLocked:true}。
  *
- * @returns {Promise<{updated: true} | {updated: false, keyTaken?: true, keyLocked?: true, notFound?: true}>}
+ * @param {object} env Worker 環境綁定
+ * @param {object} opts 更新欄位
+ * @returns {Promise<{updated: true} | {updated: false, keyTaken?: true, keyLocked?: true, notFound?: true}>} 更新結果
  */
-export async function updateProduct(env, { productId, productKey, scopes, urlDomains, eventUrl, eventSecretEnc, identityReturnUris }) {
+export async function updateProduct(env, { productId, productKey, scopes, urlDomains, eventUrl, eventSecretEnc, identityReturnUris, catalog }) {
+  const setCatalog = catalog !== undefined ? 1 : 0;
   return withDb(env, async (db) => {
     let res;
     try {
@@ -344,10 +352,16 @@ export async function updateProduct(env, { productId, productKey, scopes, urlDom
         .prepare(
           `UPDATE products SET product_key = COALESCE(product_key, ?2), scopes = COALESCE(?3, scopes),
                  event_url = COALESCE(?4, event_url), event_secret_enc = COALESCE(?5, event_secret_enc),
-                 identity_return_uris = COALESCE(?6, identity_return_uris), url_domains = COALESCE(?7, url_domains)
+                 identity_return_uris = COALESCE(?6, identity_return_uris), url_domains = COALESCE(?7, url_domains),
+                 catalog_json = CASE WHEN ?8 = 1 THEN ?9 ELSE catalog_json END
             WHERE product_id = ?1 AND (?2 IS NULL OR product_key IS NULL OR product_key = ?2)`
         )
-        .bind(productId, productKey ?? null, scopes ? JSON.stringify(scopes) : null, eventUrl ?? null, eventSecretEnc ?? null, identityReturnUris ? JSON.stringify(identityReturnUris) : null, urlDomains ? JSON.stringify(urlDomains) : null)
+        .bind(
+          productId, productKey ?? null, scopes ? JSON.stringify(scopes) : null, eventUrl ?? null,
+          eventSecretEnc ?? null, identityReturnUris ? JSON.stringify(identityReturnUris) : null,
+          urlDomains ? JSON.stringify(urlDomains) : null,
+          setCatalog, catalog ? JSON.stringify(catalog) : null
+        )
         .run();
     } catch (err) {
       if (/UNIQUE constraint failed/i.test(String(err && err.message))) return { updated: false, keyTaken: true };
@@ -359,18 +373,30 @@ export async function updateProduct(env, { productId, productKey, scopes, urlDom
   });
 }
 
-/** @returns {Promise<null | {productId: string, name: string, secretHash: string, redirectUris: string[], urlDomains: string[], scopes: string[], disabled: boolean, createdAt: number, productKey: string|null, eventUrl: string|null, eventSecretEnc: string|null}>} */
+/**
+ * 依 product_id 讀取產品。
+ *
+ * @param {object} env Worker 環境綁定
+ * @param {string} productId 產品代號
+ * @returns {Promise<null | object>} 產品資料
+ */
 export async function getProduct(env, productId) {
   return withDb(env, async (db) => {
-    const row = await db.prepare("SELECT product_id, name, secret_hash, redirect_uris, url_domains, scopes, disabled, created_at, product_key, event_url, event_secret_enc, identity_return_uris FROM products WHERE product_id = ?1").bind(productId).first();
+    const row = await db.prepare("SELECT product_id, name, secret_hash, redirect_uris, url_domains, scopes, disabled, created_at, product_key, event_url, event_secret_enc, identity_return_uris, catalog_json FROM products WHERE product_id = ?1").bind(productId).first();
     return row ? rowToProduct(row) : null;
   });
 }
 
-/** @returns {Promise<null | object>} 同 getProduct，以 product_key 查 */
+/**
+ * 依 product_key 讀取產品。
+ *
+ * @param {object} env Worker 環境綁定
+ * @param {string} productKey 產品短代號
+ * @returns {Promise<null | object>} 產品資料
+ */
 export async function getProductByKey(env, productKey) {
   return withDb(env, async (db) => {
-    const row = await db.prepare("SELECT product_id, name, secret_hash, redirect_uris, url_domains, scopes, disabled, created_at, product_key, event_url, event_secret_enc, identity_return_uris FROM products WHERE product_key = ?1").bind(productKey).first();
+    const row = await db.prepare("SELECT product_id, name, secret_hash, redirect_uris, url_domains, scopes, disabled, created_at, product_key, event_url, event_secret_enc, identity_return_uris, catalog_json FROM products WHERE product_key = ?1").bind(productKey).first();
     return row ? rowToProduct(row) : null;
   });
 }
@@ -483,12 +509,18 @@ export async function createLinkWithKey(env, { linkId, productId, botId, scopes,
       db
         .prepare("UPDATE links SET status = 'revoked', revoked_at = ?3 WHERE product_id = ?1 AND bot_id = ?2 AND status = 'active'")
         .bind(productId, botId, now),
+      // LM-4M：所有早先已明確撤銷的列 catalog_json 皆為 NULL，因此此刻唯一非 NULL 的只會是剛才上面被取代的 active 連結；
+      // 搬移到新連結後，隨即清掉所有 revoked 列的 catalog_json，維持「revoked 列不留 catalog_json」不變量。
       db
         .prepare(
-          `INSERT INTO links (link_id, product_id, bot_id, scopes, status, created_by, created_at, revoked_at)
-           VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, NULL)`
+          `INSERT INTO links (link_id, product_id, bot_id, scopes, status, created_by, created_at, revoked_at, catalog_json)
+           VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, NULL,
+                   (SELECT catalog_json FROM links WHERE product_id = ?2 AND bot_id = ?3 AND catalog_json IS NOT NULL LIMIT 1))`
         )
         .bind(linkId, productId, botId, JSON.stringify(scopes), createdBy, now),
+      db
+        .prepare("UPDATE links SET catalog_json = NULL WHERE product_id = ?1 AND bot_id = ?2 AND status = 'revoked' AND catalog_json IS NOT NULL")
+        .bind(productId, botId),
       db
         .prepare(
           `INSERT INTO service_keys (key_hash, bot_id, system, scopes, created_at, revoked_at, link_id)
@@ -528,6 +560,8 @@ export async function listLinksForBot(env, botId, limit = 200) {
 /**
  * 撤銷連結與它的全部金鑰（同一個 batch）。只動「這個 bot 的 active 連結」。
  *
+ * @param {object} env Worker 環境綁定
+ * @param {object} opts 連結與 bot 代號
  * @returns {Promise<boolean>} 有撤銷 → true；不存在、不屬於這個 bot、或早已撤銷 → false
  */
 export async function revokeLink(env, { linkId, botId, now = Date.now() }) {
@@ -549,10 +583,105 @@ export async function revokeLink(env, { linkId, botId, now = Date.now() }) {
         )
         .bind(linkId, botId, now),
       db
-        .prepare("UPDATE links SET status = 'revoked', revoked_at = ?3 WHERE link_id = ?1 AND bot_id = ?2 AND status = 'active'")
+        .prepare("UPDATE links SET status = 'revoked', revoked_at = ?3, catalog_json = NULL WHERE link_id = ?1 AND bot_id = ?2 AND status = 'active'")
         .bind(linkId, botId, now),
     ]);
     return results[2].meta.changes === 1;
+  });
+}
+
+function parseStoredCatalog(text) {
+  if (!text) return null;
+  const v = parseJson(text, null);
+  return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+}
+
+/**
+ * 讀取單條 active 連結與其產品的選單目錄資訊（LM-4M）。
+ *
+ * @param {object} env Worker 環境綁定
+ * @param {string} linkId 連結代號
+ * @returns {Promise<object|null>} 連結與產品目錄
+ */
+export async function getLinkCatalogBundle(env, linkId) {
+  return withDb(env, async (db) => {
+    const row = await db
+      .prepare(
+        `SELECT l.link_id AS link_id, l.catalog_json AS link_catalog_json,
+                p.product_id AS product_id, p.product_key AS product_key,
+                p.url_domains AS url_domains, p.catalog_json AS product_catalog_json
+           FROM links l JOIN products p ON p.product_id = l.product_id
+          WHERE l.link_id = ?1 AND l.status = 'active'`
+      )
+      .bind(linkId)
+      .first();
+    if (!row) return null;
+    const domains = parseJson(row.url_domains, []);
+    return {
+      linkId: row.link_id,
+      productId: row.product_id,
+      productKey: row.product_key ?? null,
+      urlDomains: Array.isArray(domains) ? domains : [],
+      productCatalog: parseStoredCatalog(row.product_catalog_json),
+      linkCatalog: parseStoredCatalog(row.link_catalog_json),
+    };
+  });
+}
+
+/**
+ * 更新單條 active 連結的自訂選單目錄（LM-4M）；空目錄存為 NULL。
+ *
+ * @param {object} env Worker 環境綁定
+ * @param {{linkId: string, botId: string, catalog: {items: object[], segments: object[]}}} opts 更新內容
+ * @returns {Promise<boolean>} true = 已更新 active 連結；false = 連結已撤銷或不存在
+ */
+export async function putLinkCatalog(env, { linkId, botId, catalog }) {
+  const isEmpty = (!catalog.items || catalog.items.length === 0) && (!catalog.segments || catalog.segments.length === 0);
+  const serialized = isEmpty ? null : JSON.stringify(catalog);
+  return withDb(env, async (db) => {
+    const res = await db
+      .prepare("UPDATE links SET catalog_json = ?3 WHERE link_id = ?1 AND bot_id = ?2 AND status = 'active'")
+      .bind(linkId, botId, serialized)
+      .run();
+    return res.meta.changes === 1;
+  });
+}
+
+/**
+ * 列出該 bot 所有 active 連結及其產品目錄資訊，供 LM 後台 Rich Menu 等介面載入（LM-4M）。
+ *
+ * @param {object} env Worker 環境綁定
+ * @param {string} botId 官方帳號代號
+ * @returns {Promise<object[]>} 連結清單
+ */
+export async function listActiveCatalogLinksForBot(env, botId) {
+  return withDb(env, async (db) => {
+    const { results } = await db
+      .prepare(
+        `SELECT l.link_id AS link_id, l.product_id AS product_id, l.scopes AS scopes, l.catalog_json AS link_catalog_json,
+                p.name AS product_name, p.product_key AS product_key, p.url_domains AS url_domains,
+                p.disabled AS product_disabled, p.catalog_json AS product_catalog_json
+           FROM links l JOIN products p ON p.product_id = l.product_id
+          WHERE l.bot_id = ?1 AND l.status = 'active'
+          ORDER BY l.created_at ASC, l.link_id ASC`
+      )
+      .bind(botId)
+      .all();
+    return results.map((row) => {
+      const scopes = parseJson(row.scopes, []);
+      const domains = parseJson(row.url_domains, []);
+      return {
+        linkId: row.link_id,
+        productId: row.product_id,
+        productName: row.product_name ?? null,
+        productKey: row.product_key ?? null,
+        scopes: Array.isArray(scopes) ? scopes : [],
+        urlDomains: Array.isArray(domains) ? domains : [],
+        productDisabled: row.product_disabled === 1,
+        productCatalog: parseStoredCatalog(row.product_catalog_json),
+        linkCatalog: parseStoredCatalog(row.link_catalog_json),
+      };
+    });
   });
 }
 

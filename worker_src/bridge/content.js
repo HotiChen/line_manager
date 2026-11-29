@@ -14,6 +14,11 @@ const MAX_BODY = 300;
 const MAX_LABEL = 20;
 const MAX_URL = 1000;
 const ALT_TEXT_MAX = 400;
+// bubble 的配色（LINE 的 Flex 底色在淺色與深色主題都是白的，所以用深色文字）
+const TITLE_COLOR = "#1F2328";
+const RULE_COLOR = "#E8EAED";
+const BODY_COLOR = "#4A5159";
+const BUTTON_COLOR = "#06C755";
 const EVENT_TYPE_RE = /^[a-z][a-z0-9_.]{0,63}$/;
 const HOSTNAME_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/;
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
@@ -128,22 +133,35 @@ export function validateNotification(body) {
 // ── 訊息組裝（LM 專屬，產品不能帶 message object）──
 
 /**
- * 固定外觀的 Flex bubble：標題（粗體）、內文、（有 action 時）一顆按鈕。
+ * 固定外觀的 Flex bubble：標題（粗體）、分隔線、內文（一行一個 text）、（有 action 時）一顆按鈕。
  * 使用者文字只進 `text`／`label`（LINE 不解析成標記）與 altText（= 標題）；網址只進 uri action。
+ *
+ * 內文按 `\n` 拆開是外觀考量：整段塞進一個 text 時行距會黏在一起（例如一行一個方案與價格的清單）。
+ * 空白行不產生元件 —— LINE 會拒絕 `text: ""`，而 `validateNotification` 只保證整段 body 非空白。
  *
  * @param {{title: string, body: string, action: null | {label: string, url: string}}} content url 必須已通過 checkActionUrl
  * @returns {object} LINE flex message object
  */
 export function buildFlexMessage({ title, body, action }) {
+  const lines = String(body).split("\n").filter((line) => line.trim() !== "");
   const bubble = {
     type: "bubble",
     body: {
       type: "box",
       layout: "vertical",
-      spacing: "md",
+      paddingAll: "20px",
       contents: [
-        { type: "text", text: title, weight: "bold", size: "lg", wrap: true },
-        { type: "text", text: body, size: "md", wrap: true },
+        { type: "text", text: title, weight: "bold", size: "lg", color: TITLE_COLOR, wrap: true },
+        { type: "separator", margin: "md", color: RULE_COLOR },
+        {
+          type: "box",
+          layout: "vertical",
+          margin: "md",
+          spacing: "sm",
+          contents: (lines.length > 0 ? lines : [body]).map((text) => ({
+            type: "text", text, size: "sm", color: BODY_COLOR, wrap: true,
+          })),
+        },
       ],
     },
   };
@@ -151,8 +169,10 @@ export function buildFlexMessage({ title, body, action }) {
     bubble.footer = {
       type: "box",
       layout: "vertical",
+      paddingAll: "20px",
+      paddingTop: "0px",
       contents: [
-        { type: "button", style: "primary", height: "sm", action: { type: "uri", label: action.label, uri: action.url } },
+        { type: "button", style: "primary", height: "sm", color: BUTTON_COLOR, action: { type: "uri", label: action.label, uri: action.url } },
       ],
     };
   }

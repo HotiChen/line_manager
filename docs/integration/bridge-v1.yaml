@@ -243,6 +243,58 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /bridge/v1/links/{link_id}/catalog:
+    parameters:
+      - { name: link_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [link]
+      summary: 讀取連結的有效選單能力目錄（產品預設＋此連結覆寫）
+      description: |
+        回傳這條連結目前對 LM 後台（Rich Menu 編輯器、備用訊息、分眾選單）公開的可用按鈕與分眾清單。
+        結果為「產品預設目錄」與「此連結自訂目錄」依 `id`／`segment` 合併後的有效集合。
+      x-status: implemented
+      x-scope: link:manage
+      responses:
+        '200':
+          description: 合併後的有效目錄
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Catalog' }
+        '401': { $ref: '#/components/responses/InvalidKey' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    put:
+      tags: [link]
+      summary: 註冊或更新此連結的選單能力目錄
+      description: |
+        讓產品為這位攝影師／官方帳號動態註冊可在 LM Rich Menu 直接選用的功能項目（例如專屬作品集公開網址、
+        `px:<product_key>:<action>` 即時回覆動作、`identity` 客人專屬頁入口）與分眾清單。
+        同 `id`／`segment` 會覆蓋產品預設值，新代號會附加在產品預設之後；傳 `{items:[], segments:[]}` 則清除此連結的自訂項目（回到產品預設）。
+        `kind: uri` 的 `url` 必須為 https 且主機在產品登記的 `url_domains` 內（不符回 `422 INVALID_URL_DOMAIN`）。
+        每條連結每分鐘限 30 次。
+      x-status: implemented
+      x-scope: link:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CatalogInput' }
+      responses:
+        '204':
+          description: 已更新
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/InvalidKey' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
   /bridge/v1/contacts/bind-tokens:
     post:
       tags: [contacts]
@@ -746,6 +798,42 @@ components:
         bot_display_name: { type: string }
         created_at: { type: string, format: date-time }
         revoked_at: { type: string, format: date-time, nullable: true }
+    CatalogItem:
+      type: object
+      required: [id, kind, label]
+      additionalProperties: false
+      properties:
+        id: { type: string, pattern: '^[a-z][a-z0-9_-]{0,31}$' }
+        kind: { type: string, enum: [postback, identity, uri] }
+        label: { type: string, minLength: 1, maxLength: 20 }
+        description: { type: string, minLength: 1, maxLength: 100 }
+        action: { type: string, pattern: '^[a-z][a-z0-9_.-]{0,31}$', description: 'kind=postback 必填' }
+        params:
+          type: object
+          maxProperties: 8
+          additionalProperties: { type: string, maxLength: 64 }
+        to: { type: string, pattern: '^/[A-Za-z0-9/_.?=&-]{0,199}$', description: 'kind=identity 選填（不可為 // 開頭）' }
+        url: { type: string, format: uri, description: 'kind=uri 必填（https，主機在產品登記的 url_domains 內）' }
+    CatalogSegment:
+      type: object
+      required: [segment, label]
+      additionalProperties: false
+      properties:
+        segment: { type: string, pattern: '^[a-z][a-z0-9_-]{0,31}$' }
+        label: { type: string, minLength: 1, maxLength: 40 }
+    CatalogInput:
+      type: object
+      additionalProperties: false
+      properties:
+        items: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/CatalogItem' } }
+        segments: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/CatalogSegment' } }
+    Catalog:
+      type: object
+      required: [items, segments]
+      additionalProperties: false
+      properties:
+        items: { type: array, maxItems: 40, items: { $ref: '#/components/schemas/CatalogItem' } }
+        segments: { type: array, maxItems: 40, items: { $ref: '#/components/schemas/CatalogSegment' } }
     Notification:
       type: object
       required: [external_contact_ref, event_type, title, body]
