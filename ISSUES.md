@@ -189,6 +189,33 @@ LIFF_ID (`1653928585-8Kkz0jnz`) 和 KV namespace ID 硬編碼在版控中。
 
 ---
 
+### SEC-008 — [MEDIUM] 圖片上傳端點沒有認證，任何人都能寫進 WordPress 媒體庫
+
+**狀態**: 🔴 待處理（要修的程式不在這個 repo）
+**檔案**: [`helper/message.helper.js:251`](helper/message.helper.js)（呼叫端）、`uploadimage2wordpress` worker（另一個 repo）
+**嚴重度**: Medium
+
+**問題描述**
+Flex 編輯器與 Imagemap 編輯器的「上傳圖片」不經過 LM 自己的 worker，而是把 base64 直接 POST 到
+`https://uploadimage2wordpress.hotichen.workers.dev/`，由那支 worker 寫進 `imhoti.tw` 的 WordPress 媒體庫；
+回傳的網址直接存進訊息 JSON，LINE 之後也是去那個網址抓圖。
+
+這個呼叫**刻意不帶任何認證**（程式碼裡的註解就寫著 "This API is external and doesn't use the standard
+apiClient headers/base_url"），也沒有來源限制。知道那個網址的人不必登入 LM 後台，就能往媒體庫上傳檔案 ——
+塞爆空間、放惡意內容，或是拿它當免費圖床。
+
+**連帶的脆弱點**
+圖片的真實位置在 WordPress，不在 KV／R2 也不在 LINE。那邊的檔案被刪或換網址，**已經發出去的 LINE 訊息就會破圖**。
+另外 LINE 的 imagemap 要求 `baseUrl/<尺寸>` 這種網址，WordPress 給不了，所以 [`worker_src/lib/line_client.js:84`](worker_src/lib/line_client.js)
+又繞過**第二支**外部 worker（`pinti-line-imagemap-url-redirect`）。等於圖片這件事現在靠兩支 repo 外的 worker 撐著。
+
+**修法**
+- 在 `uploadimage2wordpress` worker 加共用密鑰（LM 這邊改成帶 header 呼叫），或限制 `Origin` 只收 `imhoti.tw`
+- 順手加大小與 MIME 檢查、每日上傳上限
+- 要修的程式在另一個 repo，LM 這邊只有呼叫端要跟著改
+
+---
+
 ## Bugs
 
 ### BUG-001 — 登出後 localStorage 未清除（userId 殘留）
