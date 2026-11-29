@@ -1,0 +1,34 @@
+/**
+ * Flow Designer 初始化順序（2026-11-29 實際故障）
+ *
+ * Flow Designer 是另開的分頁，API 的登入資訊（LIFF access token）要等 liff.init() 完成才拿得到。
+ * 資料載入器原本在模組載入時（new FlowDataLoader() 的建構子）就自動 loadAllData()，
+ * 比 pageInit 的 liff.init() 早，第一批請求沒帶 token → 401「登入已過期或無效」、「載入專案失敗」。
+ * 這裡用原始碼檢查釘住：建構子不可自動載入；pageInit 在 LIFF 初始化之後才載入。
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const read = (p) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
+const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+describe('Flow Designer：先完成 LINE 登入初始化，再載入資料', () => {
+    it('FlowDataLoader 的建構子不可自動呼叫 loadAllData()', () => {
+        const src = strip(read('js/flow_designer_data_loader.js'));
+        const ctor = src.slice(src.indexOf('constructor()'), src.indexOf('async loadRichmenus()'));
+        assert.ok(ctor.length > 0, '找不到 constructor');
+        assert.doesNotMatch(ctor, /loadAllData\s*\(/);
+    });
+
+    it('pageInit 在 liff.init 之後才呼叫 dataLoader.loadAllData()', () => {
+        const src = strip(read('js/flow_designer.js'));
+        const start = src.indexOf('export async function pageInit()');
+        const body = src.slice(start, src.indexOf('async function initializeFlowSelectors()'));
+        const initAt = body.indexOf('liff.init(');
+        const loadAt = body.indexOf('dataLoader.loadAllData(');
+        assert.ok(initAt > 0, 'pageInit 裡要有 liff.init');
+        assert.ok(loadAt > 0, 'pageInit 裡要呼叫 dataLoader.loadAllData()');
+        assert.ok(loadAt > initAt, 'loadAllData 必須在 liff.init 之後');
+    });
+});

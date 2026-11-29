@@ -36,8 +36,8 @@ export class FlowDataLoader {
             segmentedRules: false
         };
 
-        // 自動載入
-        this.loadAllData();
+        // 不在這裡自動載入：模組一載入就打 API 會比 pageInit 的 liff.init() 早，請求沒帶登入資訊 → 401。
+        // 由 flow_designer.js 的 pageInit 在 LIFF 初始化之後呼叫 loadAllData()。
     }
 
     /**

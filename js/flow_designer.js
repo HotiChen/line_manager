@@ -5483,8 +5483,20 @@ export async function pageInit() {
             }
         }
 
+        // API 要靠 LIFF 的 access token。這個分頁沒有登入時，後面每個請求都會 401，
+        // 與其跳出一串「登入已過期」，先講清楚怎麼做。
+        const isLocal = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+        let liffReady = false;
+        try { liffReady = typeof liff !== 'undefined' && liff.isLoggedIn(); } catch { liffReady = false; }
+        if (!isLocal && !liffReady) {
+            toast.warning('流程設計器沒有拿到登入資訊。請回到 LINE 管理後台重新整理（確認已登入）後，再從選單開啟流程設計器。');
+        }
+
         // 初始化選擇器
         await initializeFlowSelectors();
+
+        // 資料（Richmenu、Flex、Imagemap、關鍵字…）在 LIFF 初始化之後才載入，請求才會帶登入資訊
+        await dataLoader.loadAllData();
 
         // 檢查容器是否存在
         const container = document.getElementById('flow-canvas');
