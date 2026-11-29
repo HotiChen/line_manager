@@ -22,8 +22,9 @@ export const messageTypeActionSupport = {
 /** 各 builder 支援的訊息類型清單 */
 export const supportMap = {
   keywords: ["text", "imagemap", "flex", "image", "uri", "postback"],
-  // 圖文訊息的區塊：不能是 postback，也不能再連到另一個 imagemap（LINE 沒有這種 action）
-  imagemap: ["uri", "keyword"],
+  // 圖文訊息的區塊：LINE 接受開啟網址與文字訊息（keyword 也會轉成 message）。
+  // 不能是 postback，也不能再連到另一個 imagemap —— LINE 沒有這兩種 action。
+  imagemap: ["uri", "message", "keyword"],
   richmenu: ["message", "keyword", "uri", "postback", "product", "richmenuswitch"],
   flex: ["message", "keyword", "uri", "postback", "imagemap", "datetimepicker", "camera", "cameraRoll", "location"],
   welcome: ["message", "imagemap", "flex", "image", "uri", "postback"],

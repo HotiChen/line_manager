@@ -20,8 +20,12 @@ describe('imagemap 只提供 LINE 接受的動作', () => {
     });
 
     it('剩下的就是 LINE 接受的：開啟網址與文字（keyword 會轉成 message）', () => {
-        assert.deepEqual(getSupportedMsgTypes('imagemap'), ['uri', 'keyword']);
+        assert.deepEqual(getSupportedMsgTypes('imagemap'), ['uri', 'message', 'keyword']);
         assert.deepEqual(messageTypeActionSupport.imagemap, ['uri', 'message', 'keyword']);
+    });
+
+    it('文字訊息要留著 —— 編輯器把既有的文字區塊都當成 message 載入', () => {
+        assert.ok(getSupportedMsgTypes('imagemap').includes('message'));
     });
 });
 

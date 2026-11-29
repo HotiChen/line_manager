@@ -522,9 +522,11 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
     if (unsupportedType && selectedType === unsupportedType) {
       const warn = document.createElement("div");
       warn.className = "alert alert-warning small mb-0";
+      // 名稱照實際存的型別寫，不要寫死 —— 寫死會把「文字訊息」講成「訊息回傳」
+      const typeName = messageTypeLabels[unsupportedType] || unsupportedType;
       warn.textContent = builder === "imagemap"
-        ? "這一格存的是「訊息回傳」，但 LINE 的圖文訊息不接受這種動作，送出時整格會被略過。請改成「開啟網址」或「文字訊息」。"
-        : "這個類型已經不再提供，請改選其他類型。";
+        ? `這一格存的是「${typeName}」，但 LINE 的圖文訊息不接受這種動作，送出時整格會被略過。請改成「開啟網址」或「文字訊息」。`
+        : `這一格存的是「${typeName}」，這個編輯器已經不提供這個類型，請改選其他類型。`;
       inputContainer.appendChild(warn);
       return;
     }
