@@ -490,6 +490,32 @@ async function handleLmReply(route, { event, env, userId, store, lineUserId, acc
     await incrementMessageCount(store, 'reply');
 }
 
+/**
+ * lm:flex?id=<ref> → 直接回一則已存的 Flex（Flow Designer「按鈕 → 這則 Flex」寫回 Rich Menu 用）。
+ * ref 是 Flex ID 的後段（`<時間>_<亂數>`，不含建立者的 userId），完整 ID 也接受。
+ * 和 lm:reply 一樣走組訊息（變數替換）；不建關鍵字，客人打字不會觸發。
+ */
+async function handleLmFlex(route, { event, env, userId, store, lineUserId, accessToken }) {
+    const ref = route.params.id;
+    if (!ref) return auditPostback('missing_param', route);
+
+    const flexList = await store.getOr('flexList', []);
+    const found = Array.isArray(flexList)
+        ? flexList.find(f => f && typeof f.id === 'string' && (f.id === ref || f.id.endsWith(`_${ref}`)))
+        : null;
+    if (!found || !found.contents) return auditPostback('lm_flex_not_found', route);
+
+    const match = {
+        keyword: '',
+        replies: [{ type: 'flex', contents: found.contents, altText: found.altText || found.title || undefined }],
+    };
+    const composed = await composeKeywordReply(match, { env, userId, store, lineUserId, accessToken });
+    if (!composed) return auditPostback('lm_flex_empty', route);
+
+    await replyWithRetry(event.replyToken, composed.messages, accessToken);
+    await incrementMessageCount(store, 'reply');
+}
+
 /** lm:menu?tab=<alias> → 用 Rich Menu alias 切換這位使用者的選單；不回覆 */
 async function handleLmMenu(route, { lineUserId, accessToken }) {
     const tab = route.params.tab;
@@ -522,6 +548,7 @@ export async function handlePostbackEvent(event, env, userId, accessToken, ctx, 
                 const deps = { event, env, userId, store, lineUserId, accessToken };
                 if (route.action === 'reply') return await handleLmReply(route, deps);
                 if (route.action === 'menu') return await handleLmMenu(route, deps);
+                if (route.action === 'flex') return await handleLmFlex(route, deps);
                 return auditPostback('lm_unknown_action', route);
             }
             case 'px': {

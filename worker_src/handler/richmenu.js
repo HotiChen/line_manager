@@ -1,4 +1,5 @@
 import { jsonResponse, getCorsHeaders } from "../lib/utils.js";
+import { openBotStore } from "../lib/bot_store.js";
 import { getAccessTokenForProject, getCurrentAccessToken } from "../lib/token_store.js";
 
 // LINE 的硬上限。超過這些值 LINE 會回 400，與其浪費一次往返不如先擋。
@@ -191,6 +192,7 @@ export async function handleSyncRichmenus(request, env, userId) {
 
     await handleAddMenus(add, token, results);
     await handleUpdateMenus(update, token, results);
+    await repointSegmentedRules(env, userId, results);
     await handleSetDefaultRichMenu(setDefault, token, results);
     await handleRemoveMenus(remove, token, results);
 
@@ -581,6 +583,31 @@ async function handleUpdateMenus(update, token, results) {
       if (newRichMenuId) await deleteRichMenuQuietly(newRichMenuId, token);
       results.errors.push({ name: item.name, richMenuId: oldRichMenuId, error: err.message });
     }
+  }
+}
+
+/**
+ * 編輯選單會換新 ID（LINE 不能改選單），指向舊 ID 的分眾規則要一起改指新 ID；
+ * 否則 VIP 等分眾的客人會默默掉回預設選單。只處理「確定換好」的（results.updated）。
+ */
+async function repointSegmentedRules(env, userId, results) {
+  const moved = new Map(results.updated
+    .filter(u => u.previousRichMenuId && u.richMenuId)
+    .map(u => [u.previousRichMenuId, u.richMenuId]));
+  if (moved.size === 0) return;
+  try {
+    const store = await openBotStore(env, userId);
+    const rules = await store.getOr('segmentedRichMenuRules', []);
+    if (!Array.isArray(rules)) return;
+    let count = 0;
+    const next = rules.map(r => {
+      if (r && moved.has(r.richMenuId)) { count++; return { ...r, richMenuId: moved.get(r.richMenuId) }; }
+      return r;
+    });
+    if (count > 0) await store.put('segmentedRichMenuRules', next);
+    results.segmentedRulesRepointed = count;
+  } catch (err) {
+    results.errors.push({ name: '分眾規則', error: `選單已更新，但分眾規則沒有跟著改指新選單：${err.message}` });
   }
 }
 

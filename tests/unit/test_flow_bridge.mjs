@@ -222,3 +222,75 @@ describe('helper/flow_bridge.js — uriDisplayName（流程圖上 URI 節點的�
         assert.equal(uriDisplayName(null), 'URL');
     });
 });
+
+describe('helper/flow_bridge.js — 寫回 Rich Menu（planRichMenuWriteBack）', () => {
+    const btns = [
+        { bounds: { x: 0, y: 0, width: 10, height: 10 }, action: { type: 'postback', data: 'px:ip:plans', label: 'px:ip:plans' } },
+        { bounds: { x: 10, y: 0, width: 10, height: 10 }, action: { type: 'uri', uri: 'https://liff.line.me/1660936758-eKRVkPL8', label: 'URI' } },
+        { bounds: { x: 20, y: 0, width: 10, height: 10 }, action: { type: 'richmenuswitch', richMenuAliasId: 'member', data: 'switch' } },
+        { bounds: { x: 30, y: 0, width: 10, height: 10 }, action: { type: 'message', text: '營業時間' } },
+    ];
+    const FLEX_ID = 'flex_Uabcdef0123456789abcdef0123456789_1764400000000_abc123xyz';
+    const base = () => ({
+        nodes: [
+            { id: 'rm', type: 'richmenu', data: { richmenuId: 'richmenu-main', name: '主頁面' } },
+            { id: 'n0', type: 'postback', data: { data: 'px:ip:plans', label: '🔘 1 - 工作室方案' } },
+            { id: 'n1', type: 'url', data: { url: 'https://liff.line.me/1660936758-eKRVkPL8', label: '🔘 2 - LIFF：eKRVkPL8' } },
+            { id: 'n2', type: 'postback', data: { isMenuSwitch: true, targetRichmenuId: 'member', data: 'switch_to_member' } },
+            { id: 'flex', type: 'message_flex', data: { flexId: FLEX_ID, title: '熟茶介紹' } },
+            { id: 'kw', type: 'keyword', data: { keyword: '營業時間,hours' } },
+            { id: 'txt', type: 'message_text', data: { text: 'hi' } },
+            { id: 'rm2', type: 'richmenu', data: { richmenuId: 'richmenu-vip', name: '會員內頁' } },
+        ],
+        edges: [
+            { source: 'rm', sourceHandle: 'button_0', target: 'n0' },
+            { source: 'rm', sourceHandle: 'button_1', target: 'n1' },
+            { source: 'rm', sourceHandle: 'button_2', target: 'n2' },
+        ],
+    });
+
+    it('沒改接 → 原動作原封不動、沒有變更', async () => {
+        const { planRichMenuWriteBack } = await import('../../helper/flow_bridge.js');
+        const { nodes, edges } = base();
+        const plan = planRichMenuWriteBack({ menuNodeId: 'rm', buttons: btns, nodes, edges });
+        assert.deepEqual(plan.changes, []);
+        assert.deepEqual(plan.errors, []);
+        assert.deepEqual(plan.areas.map(a => a.action), btns.map(b => b.action));
+        assert.deepEqual(plan.areas[0].bounds, btns[0].bounds);
+    });
+
+    it('改接到 Flex → lm:flex（不含建立者 userId）；改接到關鍵字 → lm:reply；改接到選單 → 用別名切換', async () => {
+        const { planRichMenuWriteBack } = await import('../../helper/flow_bridge.js');
+        const { nodes, edges } = base();
+        edges[1].target = 'flex';
+        edges.push({ source: 'rm', sourceHandle: 'button_3', target: 'kw' });
+        edges[2].target = 'rm2';
+        const plan = planRichMenuWriteBack({ menuNodeId: 'rm', buttons: btns, nodes, edges, aliases: [{ richMenuAliasId: 'vip', richMenuId: 'richmenu-vip' }] });
+        assert.deepEqual(plan.errors, []);
+        assert.deepEqual(plan.changes.map(c => c.index), [1, 2, 3]);
+        assert.deepEqual(plan.areas[1].action, { type: 'postback', data: 'lm:flex?id=1764400000000_abc123xyz', label: '熟茶介紹' });
+        assert.ok(!plan.areas[1].action.data.includes('Uabcdef'));
+        assert.equal(plan.areas[2].action.type, 'richmenuswitch');
+        assert.equal(plan.areas[2].action.richMenuAliasId, 'vip');
+        assert.ok(!plan.areas[2].action.data.startsWith('lm:'), '切換選單的 data 不可觸發 lm:menu');
+        assert.equal(plan.areas[3].action.data, 'lm:reply?key=%E7%87%9F%E6%A5%AD%E6%99%82%E9%96%93');
+        assert.deepEqual(plan.areas[0].action, btns[0].action);
+    });
+
+    it('接到不能當按鈕的節點、或一個按鈕兩條線 → 列為錯誤，該格維持原樣', async () => {
+        const { planRichMenuWriteBack } = await import('../../helper/flow_bridge.js');
+        const { nodes, edges } = base();
+        edges[0].target = 'txt';
+        edges.push({ source: 'rm', sourceHandle: 'button_1', target: 'flex' });
+        edges[2].target = 'rm2';
+        const plan = planRichMenuWriteBack({ menuNodeId: 'rm', buttons: btns, nodes, edges, aliases: [] });
+        assert.deepEqual(plan.errors.map(e => e.index), [0, 1, 2]);
+        assert.deepEqual(plan.changes, []);
+        assert.deepEqual(plan.areas.map(a => a.action), btns.map(b => b.action));
+    });
+
+    it('formatFlowActionLabel：label 只是代碼時用目錄名稱', () => {
+        const catalog = parseRichMenuCatalog({ identity_verified: true, products: [{ link_id: 'l', product_id: 'p', product_key: 'ip', product_name: 'Image Picker', items: [{ id: 'plans', kind: 'postback', label: '工作室方案', available: true, action: 'plans', line_action: { type: 'postback', data: 'px:ip:plans', label: '工作室方案' } }], segments: [] }] });
+        assert.equal(formatFlowActionLabel({ type: 'postback', data: 'px:ip:plans', label: 'px:ip:plans' }, catalog), '🧩 Image Picker：工作室方案');
+    });
+});

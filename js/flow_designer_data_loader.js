@@ -24,7 +24,8 @@ export class FlowDataLoader {
             keywords: null,
             projects: null,
             productCatalog: null,
-            segmentedRules: null
+            segmentedRules: null,
+            aliases: null
         };
         this.locks = {
             richmenus: false,
@@ -359,7 +360,8 @@ export class FlowDataLoader {
             keywords: null,
             projects: null,
             productCatalog: null,
-            segmentedRules: null
+            segmentedRules: null,
+            aliases: null
         };
     }
 
@@ -398,6 +400,19 @@ export class FlowDataLoader {
     /**
      * 載入所有必要資料（初始化用）
      */
+    /** Rich Menu 別名（寫回 Rich Menu、改接到其他選單時要用） */
+    async loadAliases() {
+        if (this.cache.aliases) return this.cache.aliases;
+        try {
+            const data = await api.get('/alias/list');
+            this.cache.aliases = Array.isArray(data && data.aliases) ? data.aliases : [];
+        } catch (err) {
+            console.error('❌ 載入 Rich Menu 別名失敗:', err);
+            this.cache.aliases = [];
+        }
+        return this.cache.aliases;
+    }
+
     async loadAllData() {
 
         const results = await Promise.allSettled([
@@ -407,7 +422,8 @@ export class FlowDataLoader {
             this.loadKeywords(),
             this.loadProjects(),
             this.loadProductCatalog(),
-            this.loadSegmentedRules()
+            this.loadSegmentedRules(),
+            this.loadAliases()
         ]);
 
         const summary = {

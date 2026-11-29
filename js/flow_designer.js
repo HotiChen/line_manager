@@ -9,7 +9,7 @@ import { dataLoader } from './flow_designer_data_loader.js';
 import FlowNodeAdapter from './flow_node_adapter.js';
 import { ApiClient as api } from '../helper/api.client.js';
 import { setInnerHTML } from '../helper/security.js';
-import { extractKeywordRulesFromFlow, summarizeSegmentedEntryRules, postbackDisplayName, uriDisplayName } from '../helper/flow_bridge.js';
+import { extractKeywordRulesFromFlow, summarizeSegmentedEntryRules, postbackDisplayName, uriDisplayName, planRichMenuWriteBack, formatFlowActionLabel } from '../helper/flow_bridge.js';
 
 function escapeHtml(str) {
     if (typeof str !== 'string') return str;
@@ -35,7 +35,7 @@ const FD_ALLOWED = new Set([
     'expandRichmenuButtons', 'expandFlexButtons', 'expandImagemapButtons', 'updateNodeText', 'removeSequenceMessage',
     'updateMessageType', 'updateMessageContent', 'addSequenceMessage', 'updateSequenceDelay', 'updateNodeKeyword',
     'updateNodeMatchType', 'updateNodeDelay', 'updateNodeTagOperation', 'updateNodeTags', 'reloadData',
-    'drawRichmenuButtons', 'drawImagemapAreas', 'startConnectionDrag',
+    'drawRichmenuButtons', 'drawImagemapAreas', 'startConnectionDrag', 'writeBackRichmenu', 'resetRichmenuFromLine',
 ]);
 
 function fdArgs(el, event) {
@@ -1918,11 +1918,14 @@ export class FlowDesigner {
         this.renderEdge(edge);
         this.updateMinimap();
         this.saveToLocalStorage();
+        if (this.selectedNode === edge.source) this.showNodeProperties(edge.source);
 
         const source = this.nodes.find(n => n.id === edge.source);
         const fromMenu = source && [NodeTypes.RICHMENU, NodeTypes.MESSAGE_FLEX, NodeTypes.MESSAGE_IMAGEMAP].includes(source.type);
         if (fromMenu) {
-            toast.warning('已改接（只改畫布）。實際的按鈕動作沒有變，要改請到該選單／訊息的編輯頁。');
+            toast.warning(source.type === NodeTypes.RICHMENU
+                ? '已改接（還沒寫進 LINE）。點 Rich Menu 節點 →「寫回 Rich Menu」才會生效。'
+                : '已改接（只改畫布）。實際的按鈕動作沒有變，要改請到該訊息的編輯頁。');
         } else {
             toast.success('已改接');
         }
@@ -3075,6 +3078,10 @@ export class FlowDesigner {
         const isLoaded = node.data.buttons && node.data.buttons.length > 0;
         const isAutoCreated = node.data.isAutoCreated; // 通過 menu switch 自動創建的
         const shouldDisableSelector = isLoaded || isAutoCreated;
+        // 畫布上改接過、還沒寫回 LINE 的按鈕（別名尚未載入時，改接到選單的那格會先顯示需要別名）
+        const pending = isLoaded
+            ? planRichMenuWriteBack({ menuNodeId: node.id, buttons: node.data.buttons, nodes: this.nodes, edges: this.edges, aliases: dataLoader.cache.aliases || [] })
+            : { changes: [], errors: [] };
 
         return `
             ${dataLoader.renderResourceSelector('richmenu', node.data.richmenuId, shouldDisableSelector)}
@@ -3093,14 +3100,30 @@ export class FlowDesigner {
                         <i class="bi bi-diagram-3"></i> 展開所有按鈕
                     </button>
                 </div>
+                ${node.data.richmenuId ? `
+                <div class="mt-2 d-flex gap-2">
+                    <button class="btn btn-sm btn-primary flex-fill" title="把畫布上改接的按鈕寫進 LINE 的 Rich Menu"
+                            data-fd-click="writeBackRichmenu" data-fd-args='["${node.id}"]'>
+                        <i class="bi bi-cloud-upload"></i> 寫回 Rich Menu${pending.changes.length ? `（${pending.changes.length}）` : ''}
+                    </button>
+                    <button class="btn btn-sm btn-outline-secondary flex-fill" title="丟掉畫布上的改接，重新照 LINE 上的 Rich Menu 畫"
+                            data-fd-click="resetRichmenuFromLine" data-fd-args='["${node.id}"]'>
+                        <i class="bi bi-arrow-counterclockwise"></i> 重設回目前設定
+                    </button>
+                </div>` : ''}
                 <div class="mt-3">
                     <label class="form-label">按鈕列表</label>
                     <div class="list-group list-group-flush">
-                        ${node.data.buttons.map((btn, idx) => `
+                        ${node.data.buttons.map((btn, idx) => {
+                            const change = pending.changes.find(c => c.index === idx);
+                            const err = pending.errors.find(e => e.index === idx);
+                            return `
                             <div class="list-group-item small">
                                 <strong>按鈕 ${idx + 1}:</strong> ${btn.label}
-                            </div>
-                        `).join('')}
+                                ${change ? `<div class="text-primary">→ ${formatFlowActionLabel(change.after, dataLoader.cache.productCatalog)}（尚未寫回）</div>` : ''}
+                                ${err ? `<div class="text-danger">⚠ ${err.message}</div>` : ''}
+                            </div>`;
+                        }).join('')}
                     </div>
                 </div>
             ` : '<p class="text-muted small mt-2">尚未選擇 Richmenu</p>'}
@@ -3651,6 +3674,7 @@ export class FlowDesigner {
                     }
 
                     if (newNode) {
+                        if (newNode.data) newNode.data.expandedFrom = richmenuNode.id; // 重設時用來找回自己展開出來的節點
                         this.createEdge(richmenuNode.id, `button_${i}`, newNode.id, null);
                     } else {
                         console.error(`[自動展開] 節點創建失敗，按鈕 ${i + 1}`);
@@ -5436,6 +5460,185 @@ export class FlowDesigner {
         const bsModal = new bootstrap.Modal(modalEl);
         modalEl.addEventListener('hidden.bs.modal', () => modalEl.remove());
         return { modalEl, bsModal, body, footer };
+    }
+
+    /** 讀 LINE 上的 Rich Menu 別名（寫回時要用最新的） */
+    async loadAliases() {
+        const data = await api.get('/alias/list');
+        const aliases = Array.isArray(data && data.aliases) ? data.aliases : [];
+        dataLoader.cache.aliases = aliases;
+        return aliases;
+    }
+
+    /**
+     * 把畫布上「Rich Menu 按鈕 → 節點」的改接寫回 LINE。
+     * LINE 不能修改選單：後端會建新選單、搬圖、改別名／預設、改分眾規則，再刪舊的（richMenuId 會換）。
+     */
+    async writeBackRichmenu(nodeId) {
+        const node = this.nodes.find(n => n.id === nodeId);
+        if (!node || node.type !== NodeTypes.RICHMENU || !node.data.richmenuId) return;
+
+        let aliases;
+        try { aliases = await this.loadAliases(); } catch (err) { toast.error('讀取選單別名失敗，請稍後再試'); return; }
+        const plan = planRichMenuWriteBack({ menuNodeId: node.id, buttons: node.data.buttons, nodes: this.nodes, edges: this.edges, aliases });
+        const catalog = dataLoader.cache.productCatalog;
+        const { bsModal, body, footer } = this._createDomModal('寫回 Rich Menu', 'bi-cloud-upload text-primary');
+
+        const addLine = (cls, text) => { const p = document.createElement('div'); p.className = cls; p.textContent = text; body.appendChild(p); return p; };
+        addLine('fw-bold mb-2', `選單：${node.data.name || node.data.richmenuId}`);
+
+        if (plan.errors.length > 0) {
+            addLine('alert alert-danger', '有按鈕接到不能當按鈕的節點，請先改好再寫回：');
+            plan.errors.forEach(e => addLine('small text-danger mb-1', `• ${e.message}`));
+        }
+        if (plan.changes.length === 0 && plan.errors.length === 0) {
+            addLine('alert alert-info mb-0', '畫布上沒有改接過的按鈕，不需要寫回。');
+        }
+        if (plan.changes.length > 0) {
+            addLine('mb-1', '這次會改的按鈕：');
+            const list = document.createElement('ul');
+            list.className = 'small';
+            for (const c of plan.changes) {
+                const li = document.createElement('li');
+                li.textContent = `按鈕 ${c.index + 1}：${formatFlowActionLabel(c.before, catalog)} → ${formatFlowActionLabel(c.after, catalog)}`;
+                list.appendChild(li);
+            }
+            body.appendChild(list);
+            addLine('alert alert-warning small mb-0', 'LINE 不能直接修改選單：會建立一個新選單取代舊的（圖片、別名、預設選單、分眾規則會一起換過去），選單 ID 會改變。客人手機上可能要重開聊天室才看到新的。');
+        }
+
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'btn btn-secondary';
+        cancel.setAttribute('data-bs-dismiss', 'modal');
+        cancel.textContent = '取消';
+        footer.appendChild(cancel);
+
+        if (plan.changes.length > 0 && plan.errors.length === 0) {
+            const go = document.createElement('button');
+            go.type = 'button';
+            go.className = 'btn btn-primary';
+            go.textContent = `確認寫回（${plan.changes.length} 格）`;
+            go.onclick = async () => {
+                go.disabled = true;
+                go.textContent = '寫回中...';
+                const ok = await this._submitRichmenuWriteBack(node, plan, aliases);
+                if (ok) bsModal.hide();
+                else { go.disabled = false; go.textContent = '再試一次'; }
+            };
+            footer.appendChild(go);
+        }
+        bsModal.show();
+    }
+
+    async _submitRichmenuWriteBack(node, plan, aliases) {
+        const oldId = node.data.richmenuId;
+        try {
+            const meta = await api.get(`/richmenu/metadata/${oldId}`);
+            const size = (meta && meta.size) || node.data.size || { width: 2500, height: 1686 };
+            const menuAliases = aliases.filter(a => a.richMenuId === oldId);
+            const item = {
+                richMenuId: oldId,
+                name: (meta && meta.name) || node.data.name || 'Rich Menu',
+                diamention: [size.width, size.height],
+                areas: plan.areas,
+                chatBarText: (meta && meta.chatBarText) || '選單',
+                selected: !!(meta && meta.selected === true),
+                alias: menuAliases.length > 0 ? menuAliases[0].richMenuAliasId : '',
+            };
+            const result = await api.post('/richmenu/sync', { add: [], update: [item], remove: [], setDefault: null });
+            const errors = Array.isArray(result && result.errors) ? result.errors : [];
+            const updated = result && Array.isArray(result.updated) ? result.updated[0] : null;
+            if (!updated || !updated.richMenuId) {
+                toast.error(`寫回失敗：${errors.map(e => e.error).join('；') || '伺服器沒有回報結果'}`);
+                return false;
+            }
+            const newId = updated.richMenuId;
+            for (const n of this.nodes) {
+                if (n.type === NodeTypes.RICHMENU && n.data.richmenuId === oldId) {
+                    n.data.richmenuId = newId;
+                    if (n === node) {
+                        n.data.buttons = plan.areas.map((a, i) => ({ id: `btn_${i}`, label: dataLoader.getActionLabel(a.action), bounds: a.bounds, action: a.action }));
+                    }
+                }
+            }
+            dataLoader.cache.richmenus = null;
+            this.saveToLocalStorage();
+            if (this.selectedNode === node.id) this.showNodeProperties(node.id);
+            if (errors.length > 0) {
+                toast.warning(`Rich Menu 已更新，但有部分問題：${errors.map(e => e.error).join('；')}`);
+            } else {
+                const extra = menuAliases.length > 1 ? `（注意：此選單有 ${menuAliases.length} 個別名，只有「${item.alias}」改指新選單）` : '';
+                toast.success(`已寫回 Rich Menu（${plan.changes.length} 格）${extra}`);
+            }
+            return true;
+        } catch (err) {
+            console.error('[writeBackRichmenu] 失敗:', err);
+            toast.error(`寫回失敗：${err.message || err}`);
+            return false;
+        }
+    }
+
+    /**
+     * 重設回目前設定：丟掉這個 Rich Menu 在畫布上的改接，照 LINE 上的實際設定重新畫。
+     * 只刪「展開時自動產生、重設後沒有任何連線」的節點；自己放的節點（Flex、關鍵字…）保留。
+     */
+    resetRichmenuFromLine(nodeId) {
+        const node = this.nodes.find(n => n.id === nodeId);
+        if (!node || node.type !== NodeTypes.RICHMENU || !node.data.richmenuId) return;
+        this.showConfirm(
+            '重設回目前設定',
+            '會丟掉這個 Rich Menu 在畫布上的改接，照 LINE 上目前的設定重新畫出按鈕。<br>你自己放的節點不會被刪。',
+            () => this._executeResetRichmenu(node)
+        );
+    }
+
+    async _executeResetRichmenu(node) {
+        showLoader('讀取目前的 Rich Menu...');
+        let details;
+        try {
+            details = await dataLoader.loadRichmenuDetails(node.data.richmenuId);
+        } finally {
+            hideLoader();
+        }
+        if (!details) { toast.error('讀不到這個 Rich Menu（可能已被刪除或換了 ID）'); return; }
+
+        this.pushHistory();
+        const outgoing = this.edges.filter(e => e.source === node.id);
+        const formerTargets = new Set(outgoing.map(e => e.target));
+        const removeEdgeDom = (edge) => {
+            if (edge._abortController) edge._abortController.abort();
+            for (const el of this.svgLayer.querySelectorAll(`[id="${edge.id}"], circle[data-edge-id="${edge.id}"], circle[data-edge-retarget="${edge.id}"]`)) el.remove();
+        };
+        outgoing.forEach(removeEdgeDom);
+        this.edges = this.edges.filter(e => e.source !== node.id);
+
+        const autoMade = (n) => n && n.type !== NodeTypes.RICHMENU && typeof n.data?.label === 'string' && /^(🔘|🔄|🗺️) \d+ - /.test(n.data.label);
+        // 這個選單展開出來的節點（含之前改接時被斷開的），重設後沒有任何連線就刪掉
+        const orphanIds = this.nodes.filter(n => {
+            if (!autoMade(n)) return false;
+            if (!formerTargets.has(n.id) && n.data.expandedFrom !== node.id) return false;
+            return !this.edges.some(e => (e.source === n.id && !this.nodes.find(t => t.id === e.target && t.type === NodeTypes.RICHMENU)) || e.target === n.id);
+        }).map(n => n.id);
+        // 被刪的 Menu Switch 節點若還連著目標選單，也一起清掉那條線
+        const switchEdges = this.edges.filter(e => orphanIds.includes(e.source));
+        switchEdges.forEach(removeEdgeDom);
+        this.edges = this.edges.filter(e => !orphanIds.includes(e.source) && !orphanIds.includes(e.target));
+        this.nodes = this.nodes.filter(n => !orphanIds.includes(n.id));
+        orphanIds.forEach(id => { const el = document.getElementById(id); if (el) el.remove(); });
+
+        node.data.buttons = details.buttons;
+        node.data.name = details.name;
+        node.data.size = details.size;
+        node.data.isExpanded = false;
+        const el = document.getElementById(node.id);
+        if (el) { el.remove(); this.renderNode(node); }
+
+        await this.expandRichmenuButtons(node);
+        this.updateMinimap();
+        this.saveToLocalStorage();
+        if (this.selectedNode === node.id) this.showNodeProperties(node.id);
+        toast.success('已照 LINE 上目前的設定重新畫出按鈕');
     }
 
     /**

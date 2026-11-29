@@ -13,6 +13,7 @@ import {
     handleSyncRichmenus,
     handleGetRichMenuImage,
 } from '../../worker_src/handler/richmenu.js';
+import { openBotStore } from '../../worker_src/lib/bot_store.js';
 
 // ---------------------------------------------------------------------------
 // 測試骨架
@@ -423,6 +424,57 @@ describe('handleSyncRichmenus — 編輯既有選單', () => {
 // ---------------------------------------------------------------------------
 // 設定預設選單
 // ---------------------------------------------------------------------------
+
+describe('handleSyncRichmenus — 編輯後分眾規則跟著換 ID', () => {
+    let env;
+    let mock;
+
+    beforeEach(async () => { env = await createEnvWithToken(); });
+    afterEach(() => { if (mock) mock.restore(); mock = null; });
+
+    const routesFor = (deleteOk = true) => [
+        { match: ALL_RICHMENU, method: 'GET', respond: { status: 200, json: { richMenuId: 'other' } } },
+        { match: /\/v2\/bot\/richmenu$/, method: 'POST', respond: createMenuOk('richmenu-new') },
+        { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-old\/content/, method: 'GET', respond: new Response(new Uint8Array([9]), { status: 200, headers: { 'Content-Type': 'image/png' } }) },
+        { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-new\/content/, method: 'POST', respond: { status: 200, json: {} } },
+        { match: /\/v2\/bot\/richmenu\/richmenu-new$/, method: 'DELETE', respond: { status: 200, json: {} } },
+        { match: /\/v2\/bot\/richmenu\/richmenu-old$/, method: 'DELETE', respond: deleteOk ? { status: 200, json: {} } : { status: 500, json: { message: 'boom' } } },
+    ];
+
+    it('選單換了新 ID，指向舊 ID 的分眾規則要改指新 ID（其他規則不動）', async () => {
+        const store = await openBotStore(env, 'U-test');
+        await store.put('segmentedRichMenuRules', [
+            { match: { segment: 'ip:vip' }, priority: 1, richMenuId: 'richmenu-old' },
+            { match: { tag: '熟客' }, priority: 2, richMenuId: 'richmenu-keep' },
+        ]);
+        mock = installFetchMock(routesFor());
+
+        const res = await handleSyncRichmenus(jsonRequest({
+            update: [{ richMenuId: 'richmenu-old', name: 'x', diamention: [2500, 1686], areas: [] }],
+        }), env, 'U-test');
+        const body = await res.json();
+        assert.deepEqual(body.errors, []);
+
+        const rules = await (await openBotStore(env, 'U-test')).getOr('segmentedRichMenuRules', []);
+        assert.equal(rules[0].richMenuId, 'richmenu-new');
+        assert.equal(rules[1].richMenuId, 'richmenu-keep');
+        assert.equal(body.segmentedRulesRepointed, 1);
+    });
+
+    it('更新失敗（舊選單還在）時，分眾規則不可改', async () => {
+        const store = await openBotStore(env, 'U-test');
+        await store.put('segmentedRichMenuRules', [{ match: { segment: 'ip:vip' }, priority: 1, richMenuId: 'richmenu-old' }]);
+        mock = installFetchMock(routesFor(false));
+
+        const res = await handleSyncRichmenus(jsonRequest({
+            update: [{ richMenuId: 'richmenu-old', name: 'x', diamention: [2500, 1686], areas: [] }],
+        }), env, 'U-test');
+        const body = await res.json();
+        assert.equal(body.updated.length, 0);
+        const rules = await (await openBotStore(env, 'U-test')).getOr('segmentedRichMenuRules', []);
+        assert.equal(rules[0].richMenuId, 'richmenu-old');
+    });
+});
 
 describe('handleSyncRichmenus — 設定預設選單', () => {
     let env;

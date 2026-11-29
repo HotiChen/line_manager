@@ -127,7 +127,9 @@ export function formatFlowActionLabel(action, productCatalog = null) {
 
   const matched = productCatalog ? matchActionToCatalogItem(action, productCatalog) : null;
   if (matched) {
-    const title = (typeof action.label === 'string' && action.label.trim()) || matched.label;
+    const raw = typeof action.label === 'string' ? action.label.trim() : '';
+    const isCode = !raw || raw === action.data || raw === action.uri || /^(px|lm):/.test(raw) || /^https?:\/\//i.test(raw);
+    const title = isCode ? matched.label : raw;
     return `🧩 ${matched.productName}：${title}`;
   }
 
@@ -261,4 +263,137 @@ export function uriDisplayName(action, productCatalog = null) {
     return short.length > 32 ? `${short.slice(0, 31)}…` : short;
   }
   return label || uri || 'URL';
+}
+
+/** LINE action label 上限 20 字 */
+function clipLabel(s, fallback) {
+  const t = (typeof s === 'string' && s.trim()) || fallback || '';
+  return Array.from(t).slice(0, 20).join('');
+}
+
+/**
+ * Flex ID（`flex_<建立者 userId>_<時間>_<亂數>`）放進 postback 時只取後段，
+ * 不把建立者的 LINE userId 寫進 Rich Menu。後端 lm:flex 以「完全相同或以 _<ref> 結尾」比對。
+ */
+export function flexPostbackRef(flexId) {
+  const id = typeof flexId === 'string' ? flexId : '';
+  const m = /_(\d{10,}_[a-z0-9]+)$/i.exec(id);
+  return m ? m[1] : id;
+}
+
+/** 節點是不是「展開時照原按鈕動作畫出來的那個」（沒改接過） */
+function nodeMatchesAction(node, action) {
+  if (!node || !action) return false;
+  const d = node.data || {};
+  switch (action.type) {
+    case 'uri': return node.type === 'url' && d.url === action.uri;
+    case 'postback': return node.type === 'postback' && !d.isMenuSwitch && d.data === action.data;
+    case 'richmenuswitch': return node.type === 'postback' && d.isMenuSwitch === true && d.targetRichmenuId === action.richMenuAliasId;
+    case 'message':
+      if (node.type === 'message_text') return d.text === action.text;
+      if (node.type === 'keyword') return typeof d.label === 'string' && d.label === `🔑 ${action.text}`;
+      return false;
+    default: return false;
+  }
+}
+
+/** 兩個按鈕動作做的事是否相同（label 不算） */
+function sameAction(a, b) {
+  if (!a || !b || a.type !== b.type) return false;
+  if (a.type === 'postback') return a.data === b.data;
+  if (a.type === 'uri') return a.uri === b.uri;
+  if (a.type === 'richmenuswitch') return a.richMenuAliasId === b.richMenuAliasId;
+  return false;
+}
+
+function stripNumberPrefix(label) {
+  const s = typeof label === 'string' ? label : '';
+  const m = /^.*?\d+ - (.*)$/.exec(s);
+  return (m ? m[1] : s.replace(/^\S+\s/, '')).trim();
+}
+
+/**
+ * 把一個畫布節點轉成 Rich Menu 按鈕動作。
+ * @returns {{action: object}|{error: string}}
+ */
+export function actionForFlowNode(node, { aliases = [] } = {}) {
+  if (!node || typeof node !== 'object') return { error: '找不到連到的節點' };
+  const d = node.data || {};
+  switch (node.type) {
+    case 'message_flex': {
+      if (typeof d.flexId !== 'string' || !d.flexId) return { error: 'Flex 節點還沒選擇 Flex 訊息' };
+      const ref = flexPostbackRef(d.flexId);
+      if (ref.length > 64) return { error: 'Flex ID 太長，無法放進按鈕' };
+      return { action: { type: 'postback', data: `lm:flex?id=${encodeURIComponent(ref)}`, label: clipLabel(d.title, 'Flex 訊息') } };
+    }
+    case 'keyword': {
+      const kw = String(d.keyword || '').split(',')[0].trim();
+      if (!kw) return { error: '關鍵字節點還沒填關鍵字' };
+      const enc = encodeURIComponent(kw);
+      if (enc.length > 64) return { error: '關鍵字太長，無法放進按鈕' };
+      return { action: { type: 'postback', data: `lm:reply?key=${enc}`, label: clipLabel(kw) } };
+    }
+    case 'url': {
+      const url = typeof d.url === 'string' ? d.url.trim() : '';
+      if (!/^https:\/\//i.test(url) && !/^line:\/\//i.test(url) && !/^tel:/i.test(url)) return { error: 'URL 節點的網址要是 https://' };
+      return { action: { type: 'uri', uri: url, label: clipLabel(stripNumberPrefix(d.label), '開啟連結') } };
+    }
+    case 'richmenu': {
+      const alias = (Array.isArray(aliases) ? aliases : []).find(a => a && a.richMenuId === d.richmenuId);
+      if (!alias) return { error: '目標選單沒有別名（alias），請先到 Richmenu 管理幫它設定別名' };
+      return { action: { type: 'richmenuswitch', richMenuAliasId: alias.richMenuAliasId, data: `switch_to_${alias.richMenuAliasId}`, label: clipLabel(d.name, '切換選單') } };
+    }
+    case 'postback': {
+      if (d.isMenuSwitch === true && d.targetRichmenuId) {
+        return { action: { type: 'richmenuswitch', richMenuAliasId: d.targetRichmenuId, data: `switch_to_${d.targetRichmenuId}`, label: '切換選單' } };
+      }
+      if (typeof d.data !== 'string' || !d.data) return { error: 'Postback 節點沒有資料' };
+      if (d.data.length > 300) return { error: 'Postback 資料超過 300 字' };
+      return { action: { type: 'postback', data: d.data, label: clipLabel(stripNumberPrefix(d.label), d.data) } };
+    }
+    case 'message_text':
+      return { error: '文字訊息不能直接當按鈕：請改接一個「關鍵字」節點（關鍵字再接這則文字）' };
+    case 'message_imagemap':
+      return { error: 'Imagemap 不能直接當按鈕：請改接一個「關鍵字」節點（關鍵字再接這則 Imagemap）' };
+    default:
+      return { error: '這種節點只是示意，不能當按鈕動作' };
+  }
+}
+
+/**
+ * 依畫布上「Rich Menu 按鈕 → 節點」的連線，算出寫回 LINE 的新 areas 與變更清單。
+ * 沒連線或仍接著原本展開出來的節點 → 維持原動作；改接到別的節點 → 換成該節點的動作。
+ *
+ * @returns {{areas: Array<{bounds: object, action: object}>, changes: Array<{index: number, before: object, after: object}>, errors: Array<{index: number, message: string}>}}
+ */
+export function planRichMenuWriteBack({ menuNodeId, buttons = [], nodes = [], edges = [], aliases = [] }) {
+  const nodeMap = new Map((Array.isArray(nodes) ? nodes : []).filter(n => n && n.id).map(n => [n.id, n]));
+  const areas = [];
+  const changes = [];
+  const errors = [];
+
+  (Array.isArray(buttons) ? buttons : []).forEach((btn, i) => {
+    const original = btn && btn.action ? btn.action : null;
+    const out = (Array.isArray(edges) ? edges : []).filter(e => e && e.source === menuNodeId && e.sourceHandle === `button_${i}`);
+    if (out.length > 1) {
+      errors.push({ index: i, message: `按鈕 ${i + 1} 接了 ${out.length} 條線，一個按鈕只能接一條` });
+      areas.push({ bounds: btn.bounds, action: original });
+      return;
+    }
+    const target = out.length === 1 ? nodeMap.get(out[0].target) : null;
+    if (!target || nodeMatchesAction(target, original) || sameAction(actionForFlowNode(target, { aliases }).action, original)) {
+      areas.push({ bounds: btn.bounds, action: original });
+      return;
+    }
+    const r = actionForFlowNode(target, { aliases });
+    if (r.error) {
+      errors.push({ index: i, message: `按鈕 ${i + 1}：${r.error}` });
+      areas.push({ bounds: btn.bounds, action: original });
+      return;
+    }
+    areas.push({ bounds: btn.bounds, action: r.action });
+    changes.push({ index: i, before: original, after: r.action });
+  });
+
+  return { areas, changes, errors };
 }
