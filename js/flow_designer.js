@@ -5918,24 +5918,55 @@ export class FlowDesigner {
     }
 
     async _submitImagemapWriteBack(node, plan, saved) {
+        const imagemaps = saved.map(i => (i && i.baseUrl === node.data.baseUrl ? { ...i, actions: plan.actions } : i));
+
+        // rawResponse：自己處理錯誤，才能把 HTTP 狀態與伺服器講的原因直接說給人看
+        // （ApiClient 預設只丟一個 `HTTP 500`，出事時查不出是哪一種）
+        let res;
         try {
-            const imagemaps = saved.map(i => (i && i.baseUrl === node.data.baseUrl ? { ...i, actions: plan.actions } : i));
-            const result = await api.post('/imagemap/save', { imagemaps });
-            if (!result || result.success !== true) {
-                toast.error(`寫回失敗：${(result && result.error) || '伺服器沒有回報結果'}`);
-                return false;
-            }
-            node.data.actions = plan.actions;
-            dataLoader.cache.imagemaps = imagemaps;
-            this.saveToLocalStorage();
-            if (this.selectedNode === node.id) this.showNodeProperties(node.id);
-            toast.success(`已寫回 Imagemap（${plan.changes.length} 格）`);
-            return true;
+            res = await api.post('/imagemap/save', { imagemaps }, { rawResponse: true, showErrorToast: false });
         } catch (err) {
-            console.error('[writeBackImagemap] 失敗:', err);
-            toast.error(`寫回失敗：${err.message || err}`);
+            console.error('[writeBackImagemap] 送不出去:', err);
+            const why = err && (err.message || err.type) ? (err.message || err.type) : String(err);
+            toast.error(`寫回失敗：請求送不出去（${why}）。請確認網路，或重新整理頁面讓登入重新驗證。`);
             return false;
         }
+        if (!res.ok) {
+            const detail = await res.text().catch(() => '');
+            console.error('[writeBackImagemap] HTTP', res.status, detail);
+            const hint = res.status === 401 ? '（登入過期了，請重新整理頁面）'
+                : res.status === 429 ? '（太頻繁，等一分鐘再試）' : '';
+            toast.error(`寫回失敗：HTTP ${res.status}${hint}${detail ? ` — ${String(detail).slice(0, 200)}` : ''}`);
+            return false;
+        }
+
+        let body = null;
+        try { body = await res.json(); } catch { /* 下面以 success 判斷 */ }
+        if (!body || body.success !== true) {
+            console.error('[writeBackImagemap] 回應不是 success:true:', body);
+            toast.error(`寫回失敗：${(body && body.error) || '伺服器回應不是預期的格式'}`);
+            return false;
+        }
+
+        // 存完再讀一次確認真的進去了。少了這一步，「顯示成功但重整後設定沒留下」查不出原因。
+        let verified = null;
+        try {
+            const fresh = await this.fetchSavedImagemaps();
+            verified = fresh.find(i => i && i.baseUrl === node.data.baseUrl) || null;
+        } catch (err) {
+            console.warn('[writeBackImagemap] 寫回後讀不回來，略過確認:', err);
+        }
+        if (verified && imagemapAreasDiffer(plan.actions, verified.actions || []).changed) {
+            console.error('[writeBackImagemap] 讀回來的內容與送出的不同', { sent: plan.actions, got: verified.actions });
+            toast.error('伺服器回報成功，但讀回來的內容跟送出去的不一樣，設定沒有真的存進去。請重新整理後再試一次。');
+            return false;
+        }
+
+        node.data.actions = verified && Array.isArray(verified.actions) ? verified.actions : plan.actions;
+        this.saveToLocalStorage();
+        if (this.selectedNode === node.id) this.showNodeProperties(node.id);
+        toast.success(`已寫回 Imagemap（${plan.changes.length} 格）${verified ? '' : '（沒能讀回確認，請重整檢查）'}`);
+        return true;
     }
 
     /**

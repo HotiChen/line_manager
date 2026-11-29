@@ -110,3 +110,59 @@ describe('formatReplyMessage — imagemap 的 baseUrl（FEAT-012）', () => {
         assert.equal((await formatReplyMessage(reply('/images/a'))).baseUrl, '/images/a');
     });
 });
+
+describe('formatReplyMessage — 圖文訊息的區域以儲存的那一份為準', () => {
+    /**
+     * 關鍵字規則裡存的 imagemap 是「設定當下的快照」。之後在圖文訊息編輯器或
+     * Flow Designer 改了區域，若送出前不回查，客人點到的還是舊動作 ——
+     * 後台看起來存好了，手機上卻沒變。Flex 早就用 id 回查，這裡用 baseUrl 回查。
+     */
+    const BOT = 'Ubot_imagemap_reply';
+    const OWNER = 'Uowner_imagemap_reply';
+    const BASE_URL = 'https://imhoti.tw/lm/media/f/Ubot/abcdef0123456789abcdef0123456789.jpg';
+
+    const stale = () => ({
+        type: 'imagemap',
+        baseUrl: BASE_URL,
+        altText: '服務項目',
+        baseSize: { width: 1040, height: 1040 },
+        actions: [{ type: 'message', text: '舊的文字', area: area(0) }],
+    });
+    const fresh = [{ type: 'uri', linkUri: 'https://imhoti.tw/booking', area: area(0) }];
+
+    async function envWithImagemaps(actions, { baseSize } = {}) {
+        const { createMockKV } = await import('../helpers/mock_kv.mjs');
+        const { UserKeys, BotKeys } = await import('../../worker_src/lib/kv_schema.js');
+        const kv = createMockKV();
+        await kv.put(UserKeys.bots(OWNER), JSON.stringify({ currentBotId: BOT, bots: [{ botId: BOT, role: 'owner' }] }));
+        await kv.put(BotKeys.imagemaps(BOT), JSON.stringify([
+            { type: 'imagemap', baseUrl: BASE_URL, altText: '服務項目', baseSize: baseSize || { width: 1040, height: 1040 }, actions },
+        ]));
+        return { KV_LINE_STORAGE: kv };
+    }
+
+    it('儲存的區域已更新 → 送出的是新的，不是關鍵字裡的舊快照', async () => {
+        const env = await envWithImagemaps(fresh);
+        const out = await formatReplyMessage(stale(), env, OWNER);
+        assert.deepEqual(out.actions, fresh);
+    });
+
+    it('圖片換尺寸重畫過 → baseSize 也跟著用儲存的那一份（否則區域會對不準）', async () => {
+        const env = await envWithImagemaps(fresh, { baseSize: { width: 700, height: 700 } });
+        const out = await formatReplyMessage(stale(), env, OWNER);
+        assert.deepEqual(out.baseSize, { width: 700, height: 700 });
+    });
+
+    it('儲存清單裡沒有這則（已刪除）→ 保留關鍵字裡的快照，不要變成空的', async () => {
+        const env = await envWithImagemaps(fresh);
+        const other = { ...stale(), baseUrl: 'https://imhoti.tw/lm/media/f/Ubot/999.jpg' };
+        const out = await formatReplyMessage(other, env, OWNER);
+        assert.deepEqual(out.actions, other.actions);
+    });
+
+    it('沒有 env／userId，或 KV 讀不到 → 照舊用快照送出，不要整則壞掉', async () => {
+        assert.deepEqual((await formatReplyMessage(stale())).actions, stale().actions);
+        const broken = { KV_LINE_STORAGE: { get: () => { throw new Error('KV down'); } } };
+        assert.deepEqual((await formatReplyMessage(stale(), broken, OWNER)).actions, stale().actions);
+    });
+});

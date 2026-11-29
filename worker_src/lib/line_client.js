@@ -82,6 +82,27 @@ export async function formatReplyMessage(reply, env, userId) {
             // FEAT-012 之後我們自己的 /media/f/ 直接處理那些尾碼，不必再繞外部 worker；
             // 舊的（WordPress 上的）圖片網址給不了那種路徑，所以維持原本的重導向。
             const baseUrl = reply.baseUrl || '';
+
+            // 區域與尺寸以儲存的那一份為準（跟上面 Flex 用 id 回查是同一個理由）：
+            // 關鍵字規則裡的 imagemap 是「設定當下的快照」，之後在圖文訊息編輯器或
+            // Flow Designer 改了區域，不回查的話客人點到的還是舊動作 —— 後台看起來
+            // 存好了，手機上卻沒變。找不到（已刪除）或讀不到就沿用快照，不讓整則壞掉。
+            let actions = reply.actions;
+            let baseSize = reply.baseSize;
+            if (baseUrl && env && userId) {
+                try {
+                    const store = await openBotStore(env, userId);
+                    const list = await store.getOr('imagemaps', []);
+                    const found = Array.isArray(list) ? list.find(i => i && i.baseUrl === baseUrl) : null;
+                    if (found && Array.isArray(found.actions)) {
+                        actions = found.actions;
+                        if (found.baseSize) baseSize = found.baseSize;
+                    }
+                } catch (err) {
+                    logger.warn('LINE_CLIENT', `回查圖文訊息失敗，沿用關鍵字裡的快照: ${err.message || err}`);
+                }
+            }
+
             const isOwnMedia = baseUrl.includes('/media/f/');
             const finalBaseUrl = (baseUrl.startsWith('http') && !isOwnMedia)
                 ? "https://pinti-line-imagemap-url-redirect.hotichen.workers.dev/?uri=" + baseUrl.replace(/\.jpg$/, "")
@@ -91,8 +112,8 @@ export async function formatReplyMessage(reply, env, userId) {
                 type: 'imagemap',
                 baseUrl: finalBaseUrl,
                 altText: reply.altText || '您收到了一則圖卡訊息',
-                baseSize: reply.baseSize,
-                actions: reply.actions
+                baseSize,
+                actions
             };
         }
 
