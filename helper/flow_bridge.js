@@ -5,7 +5,7 @@
  * 2. formatFlowActionLabel：結合 LM-4M 產品目錄，辨識 px:ip:* 與 LIFF 身分頁按鈕
  * 3. summarizeSegmentedEntryRules：整理分眾圖文選單入口清單，供畫布檢視與快速放置
  */
-import { matchActionToCatalogItem } from './richmenu_catalog.js';
+import { matchActionToCatalogItem, flattenCatalogItems } from './richmenu_catalog.js';
 
 const MAX_REPLIES_PER_KEYWORD = 5;
 
@@ -135,7 +135,7 @@ export function formatFlowActionLabel(action, productCatalog = null) {
     case 'message':
       return `💬 ${String(action.text || '訊息').slice(0, 15)}`;
     case 'uri':
-      return `🔗 ${action.label || 'URL'}`;
+      return `🔗 ${uriDisplayName(action, productCatalog)}`;
     case 'postback':
       return `📦 ${action.label || action.data || 'Postback'}`;
     case 'richmenuswitch':
@@ -200,4 +200,65 @@ export function postbackDisplayName(action, productCatalog = null) {
   }
   if (label && label !== data) return label;
   return data || label || 'Postback';
+}
+
+function parseUrl(s) {
+  try { return new URL(s); } catch { return null; }
+}
+
+/** 目錄項目的網址是否「涵蓋」實際網址：同一頁面，且目錄網址的每個參數實際網址都有同樣的值（例如 ?p=ip 涵蓋 ?p=ip&to=/photos）。 */
+function catalogUriCovers(itemUri, uri) {
+  const a = parseUrl(itemUri);
+  const b = parseUrl(uri);
+  if (!a || !b || a.origin !== b.origin || a.pathname.replace(/\/$/, '') !== b.pathname.replace(/\/$/, '')) return false;
+  for (const [k, v] of a.searchParams) {
+    if (b.searchParams.get(k) !== v) return false;
+  }
+  return true;
+}
+
+/** label 是不是沒意義（空、「URL」「URI」、或只是網址本身／被 LINE 20 字上限截斷的網址）。 */
+function isPlaceholderUriLabel(label, uri) {
+  if (!label) return true;
+  if (/^(url|uri|link|連結)$/i.test(label)) return true;
+  return /^https?:\/\//i.test(label) && typeof uri === 'string' && uri.startsWith(label);
+}
+
+/**
+ * 流程圖上 URI 節點要顯示的名稱。
+ *
+ * 順序：產品目錄名稱（含同一 LIFF 頁面多帶參數的網址）→ 有意義的自訂 label
+ * → LIFF 頁面「LIFF：ID 後段」→ 一般網址「網域/路徑」→ 原始 label／網址。
+ *
+ * @param {object|null|undefined} action LINE uri action（uri 或 imagemap 的 linkUri）
+ * @param {object|null|undefined} productCatalog parseRichMenuCatalog 回傳的正規化目錄
+ * @returns {string}
+ */
+export function uriDisplayName(action, productCatalog = null) {
+  if (!action || typeof action !== 'object') return 'URL';
+  const uri = typeof action.uri === 'string' ? action.uri : (typeof action.linkUri === 'string' ? action.linkUri : '');
+  const label = typeof action.label === 'string' ? action.label.trim() : '';
+
+  if (productCatalog && uri) {
+    const exact = matchActionToCatalogItem({ type: 'uri', uri }, productCatalog);
+    if (exact) return exact.label;
+    for (const item of flattenCatalogItems(productCatalog)) {
+      const la = item.lineAction;
+      if (la && la.type === 'uri' && typeof la.uri === 'string' && catalogUriCovers(la.uri, uri)) return item.label;
+    }
+  }
+  if (!isPlaceholderUriLabel(label, uri)) return label;
+
+  const u = parseUrl(uri);
+  if (u && u.hostname === 'liff.line.me') {
+    const liffId = u.pathname.split('/').filter(Boolean)[0] || '';
+    const tail = liffId.includes('-') ? liffId.split('-').pop() : liffId;
+    return tail ? `LIFF：${tail}` : 'LIFF 頁面';
+  }
+  if (u && /^https?:$/.test(u.protocol)) {
+    const path = u.pathname === '/' ? '' : u.pathname.replace(/\/$/, '');
+    const short = `${u.hostname.replace(/^www\./, '')}${path}`;
+    return short.length > 32 ? `${short.slice(0, 31)}…` : short;
+  }
+  return label || uri || 'URL';
 }

@@ -199,3 +199,26 @@ describe('helper/flow_bridge.js — postbackDisplayName（流程圖上 postback 
         assert.equal(postbackDisplayName({ type: 'postback', data: 'px:ip:plans' }, null), 'px:ip:plans');
     });
 });
+
+describe('helper/flow_bridge.js — uriDisplayName（流程圖上 URI 節點的名稱）', () => {
+    it('目錄（含多帶參數）→ 目錄名稱；自訂 label → label；LIFF → LIFF：ID 後段；一般網址 → 網域/路徑', async () => {
+        const { uriDisplayName } = await import('../../helper/flow_bridge.js');
+        const catalog = parseRichMenuCatalog({
+            identity_verified: true,
+            products: [{
+                link_id: 'lnk_1', product_id: 'prd_1', product_key: 'ip', product_name: 'Image Picker',
+                items: [{ id: 'my_photos', kind: 'identity', label: '我的相片', available: true, line_action: { type: 'uri', uri: 'https://liff.line.me/1661215693-0Y7057vq?p=ip', label: '我的相片' } }],
+                segments: [],
+            }],
+        });
+        // 實際網址多帶 &to=/photos，label 被 LINE 20 字截斷成網址開頭
+        assert.equal(uriDisplayName({ type: 'uri', uri: 'https://liff.line.me/1661215693-0Y7057vq?p=ip&to=/photos', label: 'https://liff.line.me' }, catalog), '我的相片');
+        // 參數值不同 → 不算同一項
+        assert.equal(uriDisplayName({ type: 'uri', uri: 'https://liff.line.me/1661215693-0Y7057vq?p=xx' }, catalog), 'LIFF：0Y7057vq');
+        assert.equal(uriDisplayName({ type: 'uri', uri: 'https://liff.line.me/1660936758-eKRVkPL8', label: 'URI' }, catalog), 'LIFF：eKRVkPL8');
+        assert.equal(uriDisplayName({ type: 'uri', uri: 'https://liff.line.me/1660936758-eKRVkPL8', label: '預約表單' }, catalog), '預約表單');
+        assert.equal(uriDisplayName({ type: 'uri', uri: 'https://www.imhoti.tw/studio/' }, null), 'imhoti.tw/studio');
+        assert.equal(uriDisplayName({ type: 'uri', linkUri: 'https://imhoti.tw/' }, null), 'imhoti.tw');
+        assert.equal(uriDisplayName(null), 'URL');
+    });
+});
