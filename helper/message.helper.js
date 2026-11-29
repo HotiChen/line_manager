@@ -370,8 +370,11 @@ export const messageTypeLabels = {
   product: "產品功能（已連結產品）"
 };
 
-// 🔗 類型表抽到 helper/message_types.js（純資料，可單元測試）；這裡再匯出維持相容
-export { messageTypeActionSupport, supportMap, getSupportedMsgTypes } from "./message_types.js";
+// 🔗 類型表抽到 helper/message_types.js（純資料，可單元測試）；這裡再匯出維持相容。
+// 要 import 進來再 export：`export … from` 只轉出去，不會讓本檔案用得到這些名字
+// （generateReplyInputUI 自己就要用 getSupportedMsgTypes）。
+import { messageTypeActionSupport, supportMap, getSupportedMsgTypes } from "./message_types.js";
+export { messageTypeActionSupport, supportMap, getSupportedMsgTypes };
 
 // 📦 取得某個訊息類型的儲存清單（localStorage）
 export function getSavedMessages(msgType) {

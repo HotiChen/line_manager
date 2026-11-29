@@ -34,6 +34,26 @@ function jsFilesUnder(dir) {
     return out;
 }
 
+describe('前端不可用 `export … from` 轉出去（本檔案會用不到那個名字）', () => {
+    it('js/ 與 helper/ 底下沒有 re-export', () => {
+        // `export { x } from "./y.js"` 只把 x 轉給別人，**不會**把 x 帶進本檔案的作用域。
+        // 2026-11-29 就是這樣讓 message.helper.js 自己呼叫 getSupportedMsgTypes 時
+        // 丟 ReferenceError，所有編輯器的「修改」視窗都卡在「載入中…」。
+        // 要兩件事都做就寫成 import 一行、export 一行。
+        const offenders = [];
+        for (const dir of ['js', 'helper']) {
+            for (const file of jsFilesUnder(join(root, dir))) {
+                readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+                    if (/^\s*export\s+(\{[^}]*\}|\*)\s+from\s+/.test(line)) {
+                        offenders.push(`${relative(root, file)}:${i + 1} ${line.trim().slice(0, 100)}`);
+                    }
+                });
+            }
+        }
+        assert.deepEqual(offenders, [], `改成 import 一行、export 一行：\n${offenders.join('\n')}`);
+    });
+});
+
 describe('前端不可寫行內事件屬性（會被 DOMPurify 消毒掉）', () => {
     it('js/ 與 helper/ 底下沒有 onclick="…" 這種寫法', () => {
         const offenders = [];
