@@ -341,7 +341,8 @@ export const messageTypeLabels = {
 // 🔗 各訊息類型對應支援的 action type
 export const messageTypeActionSupport = {
   flex: ["postback", "message", "uri", "keyword", "datetimepicker", "camera", "cameraRoll", "location", "richmenuswitch"],
-  imagemap: ["uri", "message", "keyword", "postback"],
+  // imagemap 沒有 postback：LINE 只接受 uri / message / clipboard，放別的整則訊息會被拒收
+  imagemap: ["uri", "message", "keyword"],
   richmenu: ["message", "uri", "keyword", "postback", "product", "richmenuswitch"],
   quickReply: ["postback", "message", "uri", "keyword", "datetimepicker", "camera", "cameraRoll", "location"],
 };
@@ -349,7 +350,8 @@ export const messageTypeActionSupport = {
 // 📋 各 builder 支援的訊息類型清單
 const supportMap = {
   keywords: ["text", "imagemap", "flex", "image", "uri", "postback"],
-  imagemap: ["uri", "keyword", "imagemap", "postback"],
+  // 同上：圖文訊息的區塊不能是 postback（LINE 的限制），所以不提供這個選項
+  imagemap: ["uri", "keyword", "imagemap"],
   richmenu: ["message", "keyword", "uri", "postback", "product", "richmenuswitch"],
   flex: ["message", "keyword", "uri", "postback", "imagemap", "datetimepicker", "camera", "cameraRoll", "location"],
   welcome: ["message", "imagemap", "flex", "image", "uri", "postback"],
@@ -482,6 +484,17 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
     opt.textContent = messageTypeLabels[type] || type;
     typeSelect.appendChild(opt);
   });
+  // 舊資料用的型別這個編輯器已經不再提供（例如圖文訊息的 postback，LINE 不接受）。
+  // 仍然列出來並標示，否則下拉會停在第一個選項，使用者一存檔就被默默換成別的型別。
+  const unsupportedType = (defaultType !== "product" && defaultType && !types.includes(defaultType))
+    ? defaultType
+    : null;
+  if (unsupportedType) {
+    const opt = document.createElement("option");
+    opt.value = unsupportedType;
+    opt.textContent = `${messageTypeLabels[unsupportedType] || unsupportedType}（LINE 不支援，請改選）`;
+    typeSelect.appendChild(opt);
+  }
   if (initialReply) {
     typeSelect.value = defaultType;
   }
@@ -492,6 +505,16 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
 
   async function renderInputByType(selectedType, initialValue = null) {
     inputContainer.replaceChildren();
+
+    if (unsupportedType && selectedType === unsupportedType) {
+      const warn = document.createElement("div");
+      warn.className = "alert alert-warning small mb-0";
+      warn.textContent = builder === "imagemap"
+        ? "這一格存的是「訊息回傳」，但 LINE 的圖文訊息不接受這種動作，送出時整格會被略過。請改成「開啟網址」或「文字訊息」。"
+        : "這個類型已經不再提供，請改選其他類型。";
+      inputContainer.appendChild(warn);
+      return;
+    }
 
     if (["text", "uri", "message"].includes(selectedType)) {
       const input = document.createElement("input");
