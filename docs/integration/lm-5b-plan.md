@@ -1,6 +1,6 @@
 # LM-5B：產品通知攝影師（owner notify）
 
-- 狀態：**草案，待 Tim 決定**，2026-11-29
+- 狀態：**已實作（`worker_src/bridge/owner_notify.js`，尚未部署）**，2026-11-29。實作與下方草案的差異：收件人以「owner 必須是經該 OA webhook 互動過的會員」判定（`lm_service.getOwnerPushTarget`），不依賴好友狀態 API；請求本文是 `{title, body, action?}`（沒有 `event_type`）；預算為每小時 10 則、每日 50 則（`BRIDGE_OWNER_DAILY_CAP`）；新增錯誤碼 `OWNER_NOT_REACHABLE`；沒有冪等紀錄，有帶 `Idempotency-Key` 時轉成 LINE 重試鍵
 - 相關：`adr-001-lm-product-boundary.md`、`bridge-v1.yaml`
 
 ## 1. 問題

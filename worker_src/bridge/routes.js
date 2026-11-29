@@ -31,6 +31,19 @@ const IDENTITY_V1_PATHS = new Set(["/bridge/v1/identity/verify", "/bridge/v1/ide
 /** 受限通知端點（LM-3B，由 notify.js 處理；精確比對，/messages/ 之下沒有任何端點） */
 export const NOTIFY_PATH = "/bridge/v1/messages";
 
+/** 通知攝影師端點（LM-5B，由 owner_notify.js 處理；精確比對） */
+export const NOTIFY_OWNER_PATH = "/bridge/v1/notify-owner";
+
+/**
+ * 是否為通知攝影師路由（LM-5B，POST /bridge/v1/notify-owner；連結金鑰＋owner:notify，bridgeError 格式）。
+ *
+ * @param {string} pathname
+ * @returns {boolean}
+ */
+export function isNotifyOwnerRoute(pathname) {
+  return pathname === NOTIFY_OWNER_PATH;
+}
+
 /**
  * 是否為 LINE 身分路由（LM-4C）：/bridge/identity/{botId}（公開頁）、/bridge/v1/identity/{verify|exchange|token}、/bridge/v1/admin/identity。
  * 精確比對，/bridge/identity 本身與其他子路徑都不算。
@@ -100,6 +113,7 @@ export function isBridgeServiceRoute(pathname) {
   if (isLinkRoute(pathname)) return false;
   if (isContactsRoute(pathname)) return false;
   if (isNotifyRoute(pathname)) return false;
+  if (isNotifyOwnerRoute(pathname)) return false;
   if (isIdentityRoute(pathname)) return false;
   if (pathname === HEALTH_PATH) return false;
   return true;

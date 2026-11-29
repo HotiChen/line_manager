@@ -39,11 +39,11 @@ beforeEach(() => {
 afterEach(() => { globalThis.fetch = originalFetch; });
 
 describe('介面形狀', () => {
-    it('只匯出約定的十三個名字（LM-2A 刻意新增 getOwnedBot、listOwnedBots、getBotDisplayName；LM-3A 新增 getBotBasicId；LM-4D 新增 applyProductSegments；LM-4B 新增 sealSecret、openSecret；LM-4C 安全審查新增 hasWebhookMember）', () => {
+    it('只匯出約定的十四個名字（LM-2A 刻意新增 getOwnedBot、listOwnedBots、getBotDisplayName；LM-3A 新增 getBotBasicId；LM-4D 新增 applyProductSegments；LM-4B 新增 sealSecret、openSecret；LM-4C 安全審查新增 hasWebhookMember；LM-5B 新增 getOwnerPushTarget）', () => {
         assert.deepEqual(
             Object.keys(lmService).sort(),
             [
-                'applyProductSegments', 'authenticateUser', 'getBotAccessToken', 'getBotBasicId', 'getBotDisplayName', 'getOwnedBot',
+                'applyProductSegments', 'authenticateUser', 'getBotAccessToken', 'getBotBasicId', 'getBotDisplayName', 'getOwnedBot', 'getOwnerPushTarget',
                 'hasMember', 'hasWebhookMember', 'listOwnedBots', 'markMemberInactive', 'openSecret', 'sealSecret', 'withPermission',
             ]
         );
