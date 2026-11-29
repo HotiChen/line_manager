@@ -10,7 +10,7 @@
 
 1. [資安問題（Security）](#security)
 2. [Bug](#bugs)
-3. [待開發功能](#features)
+3. [待開發功能](#features)（含 FEAT-009 成員權限、FEAT-010 危險操作再驗證）
 4. [人多時才會發生的問題（Scaling）](#scaling)
 
 ---
@@ -441,6 +441,57 @@ if (validIds.length !== ids.length) {
 - 同一個關鍵字/flow 節點可設定多個回覆版本
 - 按比例隨機分流
 - 比較各版本點擊/互動率
+
+---
+
+### FEAT-009 — 團隊成員權限設定（每位成員各自勾選權限）
+
+**狀態**: 🔴 待處理（Tim 2026-11-29：寫成工單，先不做）
+**風險**: 高（授權）。依 `CLAUDE.md`：先進 plan mode、測試先行、授權一律走 `withPermission`。
+
+**為什麼**
+2026-11-29 合併的 Antigravity commit（`feat(worker,security)`）讓受邀成員可以使用 OA 擁有者的 LINE token（`worker_src/lib/token_store.js` 的 `getSharedBotAccessToken`）。目前角色只有 `owner`／`member`，而且只有團隊管理（邀請、移除成員）與刪除會員有檢查角色；Rich Menu、推播、關鍵字、Flex、Imagemap 等 handler **都沒有檢查角色**，所以成員能做擁有者能做的大部分事，包含發推播（花 LINE 額度）。在這張工單完成前，**只邀請完全信任的人當成員**。
+
+**要做的**
+- 每位成員一組權限（存在 `bot:{botId}:permissions` 的成員項目，欄位只增不改；舊資料沒有權限欄位時，`member` 的預設權限要 Tim 決定，建議預設「檢視＋編輯內容」，不含發送）：
+
+| 權限 | 可以做的事 |
+|---|---|
+| `view` | 只能看 |
+| `content` | Rich Menu、關鍵字、Flex、Imagemap、歡迎訊息、對話流程 |
+| `send` | 推播、群發（花額度） |
+| `members` | 會員資料、標籤、等級 |
+| `team` | 邀請、移除成員（只有 owner，不可授予） |
+
+- `withPermission(handler, { perm: 'send' })` 之類的檢查，套到**每一個**會改資料或發送的路由；新增測試逐一走過每個路由（沒有權限 → 403、有權限 → 通過），避免漏掉。
+- 團隊管理頁：成員列表旁可勾選權限（純 DOM，不可新增裸 `innerHTML`）。
+- `getCurrentAccessToken` 共用擁有者 token 的行為保留，但由上面的路由檢查擋住沒有權限的操作。
+
+**驗收**
+- 只有 `view` 的成員按任何「儲存／發送／刪除」都被拒絕，畫面顯示「沒有權限」。
+- 有 `content` 沒有 `send` 的成員可以改 Rich Menu，但不能推播。
+- 擁有者不受影響。
+
+---
+
+### FEAT-010 — 危險操作前再驗證一次（生物辨識／passkey）
+
+**狀態**: 🔴 待處理（Tim 2026-11-29：寫成工單，先不做；建議在 FEAT-009 之後、多人協作開始時再做）
+**風險**: 高（認證）。先進 plan mode。
+
+**為什麼**
+後台用 LINE 登入（LIFF），沒有密碼。手機 LINE 可以自己開「密碼鎖定」（Face ID／指紋），但打開 LINE 之後所有操作都不再驗證。多人協作後，希望「會花錢或刪不回來的操作」前再確認一次是本人。
+
+**要做的**
+- 用 WebAuthn（passkey）：使用者在後台登記一次手機的 Face ID／指紋（`navigator.credentials.create`），之後執行危險操作前呼叫 `navigator.credentials.get` 驗證。
+- 後端：登記與驗證的 challenge 一次性、短效（例如 2 分鐘）；驗證成功後發一個只對「這一個操作」有效的短效憑證，危險路由檢查這個憑證。
+- 套用範圍（建議）：推播與群發、刪除 Rich Menu／關鍵字／會員、移除團隊成員、輪替或刪除 OA token。
+- 沒登記 passkey 的人：第一次執行危險操作時引導登記；LINE 內建瀏覽器若不支援 WebAuthn，改開外部瀏覽器或退回「再輸入一次確認文字」（實作前要先在 iPhone 與 Android 的 LINE 內建瀏覽器實測支援度）。
+
+**驗收**
+- 沒通過驗證時，危險路由一律拒絕（伺服器端檢查，不能只靠前端）。
+- 一次驗證只能用在一個操作，不能重放。
+- iPhone 與 Android 的 LINE 內建瀏覽器實測可用（或有明確的退回方式）。
 
 ---
 
