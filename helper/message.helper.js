@@ -4,6 +4,7 @@ import { showLoader, hideLoader } from '../js/shared/loader.js';
 import { apiBase } from "../env/config.js";
 import { getAuthHeaders } from "./state.js";
 import { clampActionLabel } from "./action_label.js";
+import { messageOptionLabel } from "./message_label.js";
 import { ApiClient } from "./api.client.js";
 import {
   flattenCatalogItems,
@@ -369,30 +370,8 @@ export const messageTypeLabels = {
   product: "產品功能（已連結產品）"
 };
 
-// 🔗 各訊息類型對應支援的 action type
-export const messageTypeActionSupport = {
-  flex: ["postback", "message", "uri", "keyword", "datetimepicker", "camera", "cameraRoll", "location", "richmenuswitch"],
-  // imagemap 沒有 postback：LINE 只接受 uri / message / clipboard，放別的整則訊息會被拒收
-  imagemap: ["uri", "message", "keyword"],
-  richmenu: ["message", "uri", "keyword", "postback", "product", "richmenuswitch"],
-  quickReply: ["postback", "message", "uri", "keyword", "datetimepicker", "camera", "cameraRoll", "location"],
-};
-
-// 📋 各 builder 支援的訊息類型清單
-const supportMap = {
-  keywords: ["text", "imagemap", "flex", "image", "uri", "postback"],
-  // 同上：圖文訊息的區塊不能是 postback（LINE 的限制），所以不提供這個選項
-  imagemap: ["uri", "keyword", "imagemap"],
-  richmenu: ["message", "keyword", "uri", "postback", "product", "richmenuswitch"],
-  flex: ["message", "keyword", "uri", "postback", "imagemap", "datetimepicker", "camera", "cameraRoll", "location"],
-  welcome: ["message", "imagemap", "flex", "image", "uri", "postback"],
-  default: ["message", "uri", "postback"]
-};
-
-// 📌 查詢當前頁面支援的訊息類型
-export function getSupportedMsgTypes(builder) {
-  return supportMap[builder] || [];
-}
+// 🔗 類型表抽到 helper/message_types.js（純資料，可單元測試）；這裡再匯出維持相容
+export { messageTypeActionSupport, supportMap, getSupportedMsgTypes } from "./message_types.js";
 
 // 📦 取得某個訊息類型的儲存清單（localStorage）
 export function getSavedMessages(msgType) {
@@ -768,7 +747,7 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
         const opt = document.createElement("option");
         const value = item.id || item.altText || item.title || item.label || item.keyword;
         opt.value = value;
-        opt.textContent = item.altText || item.title || item.label || item.id || item.keyword || "未命名";
+        opt.textContent = messageOptionLabel(item);
         select.appendChild(opt);
       });
 
