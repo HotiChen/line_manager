@@ -19,6 +19,7 @@ const SCOPE_TEXT = Object.freeze({
   'messages:send': { long: '向已綁定的客戶發送通知', short: '發送通知' },
   'events:receive': { long: '在客戶按下選單按鈕時，把事件轉給你的系統並由你回覆', short: '接收選單事件' },
   'identity:read': { long: '確認開啟選單的客戶是哪一位（讓他們開啟你的頁面時不用重新登入）', short: '確認客戶身分' },
+  'owner:notify': { long: '在有重要事件時，通知你（攝影師）本人，例如客戶選片完成', short: '通知你本人' },
   'segments:write': { long: '標記客戶的分眾（例如 VIP），讓官方帳號顯示對應的選單', short: '設定客戶分眾' },
 });
 

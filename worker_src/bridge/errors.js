@@ -23,6 +23,7 @@ export const ERROR_DEFAULTS = Object.freeze(
       INVALID_REQUEST: { status: 400, retryable: false },
       CONTACT_NOT_BOUND: { status: 409, retryable: false },
       RECIPIENT_BLOCKED: { status: 409, retryable: false },
+      OWNER_NOT_REACHABLE: { status: 409, retryable: false },
       INVALID_URL_DOMAIN: { status: 422, retryable: false },
       IN_PROGRESS: { status: 409, retryable: true },
       IDEMPOTENCY_KEY_REUSE: { status: 422, retryable: false },
