@@ -63,6 +63,7 @@ const CONTACT_DELETE = OP('DELETE', '/bridge/v1/contacts/{external_contact_ref}'
 const SEGMENT_PUT = OP('PUT', '/bridge/v1/contacts/{external_contact_ref}/segment');
 const IDENTITY_TOKEN = OP('POST', '/bridge/v1/identity/token');
 const MESSAGES = OP('POST', '/bridge/v1/messages');
+const NOTIFY_OWNER = OP('POST', '/bridge/v1/notify-owner');
 const RAW_PUSH = OP('POST', '/bridge/v1/raw/push');
 const RAW_MULTICAST = OP('POST', '/bridge/v1/raw/multicast');
 
@@ -929,6 +930,65 @@ for (const [opKey, path, kind] of [[RAW_PUSH, '/bridge/v1/raw/push', 'push'], [R
 }
 
 // ───────────────────────── 登記核對 ─────────────────────────
+
+// ───────────────────────── POST /notify-owner ─────────────────────────
+
+describe('POST /bridge/v1/notify-owner', () => {
+    const KEY_O = 'brk_oooooo_link-key-owner-notify-0000000000000';
+    const content = (over = {}) => ({ title: '選片完成', body: '王小姐選了 50 張', ...over });
+    function ping(over = {}, opts = {}) {
+        const key = 'key' in opts ? opts.key : KEY_O;
+        return call(NOTIFY_OWNER, 'POST', '/bridge/v1/notify-owner', { key, body: opts.raw === undefined ? content(over) : opts.raw, raw: opts.raw !== undefined, e: opts.e });
+    }
+    beforeEach(async () => {
+        await seedLink(d1.db, {
+            linkId: 'lnk_oooooooooooooooo', productId: 'prd_oooooooooooo', botId: BOT, key: KEY_O, scopes: ['link:manage', 'owner:notify'],
+        });
+        await setDomains('prd_oooooooooooo', ['picker.example.com']);
+        await kv.put(BotKeys.member(BOT, OWNER), JSON.stringify({ memberId: OWNER, botIds: [BOT] }));
+    });
+
+    sharedFailures('POST /notify-owner', (key, e) => ping({}, { key, e }), 'owner:notify');
+
+    it('200 { status: sent, sent_at }（Cache-Control: no-store）', async () => {
+        const r = await ping({ action: { label: '開啟', url: 'https://picker.example.com/p/1' } });
+        assert.equal(r.res.status, 200, r.text);
+        assert.equal(r.body.status, 'sent');
+        assert.equal(line.pushCalls.length, 1);
+    });
+
+    it('400／413 INVALID_REQUEST：未知欄位、缺欄位、不是 JSON、本文過大', async () => {
+        expectErr(await ping({ unknown: 1 }), 400, 'INVALID_REQUEST', false);
+        expectErr(await ping({ title: undefined }), 400, 'INVALID_REQUEST', false);
+        expectErr(await ping({}, { raw: 'not json' }), 400, 'INVALID_REQUEST', false);
+        expectErr(await ping({ body: 'x'.repeat(6000) }), 413, 'INVALID_REQUEST', false);
+    });
+
+    it('402 QUOTA_EXCEEDED（OA 月額度用盡，不打 LINE）', async () => {
+        line.usage = line.limit;
+        expectErr(await ping(), 402, 'QUOTA_EXCEEDED', false);
+        assert.equal(line.pushCalls.length, 0);
+    });
+
+    it('409 OWNER_NOT_REACHABLE（owner 沒有經這個官方帳號互動過）', async () => {
+        await kv.delete(BotKeys.member(BOT, OWNER));
+        expectErr(await ping(), 409, 'OWNER_NOT_REACHABLE', false);
+        assert.equal(line.pushCalls.length, 0);
+    });
+
+    it('422 INVALID_URL_DOMAIN（action.url 不在白名單）', async () => {
+        expectErr(await ping({ action: { label: '開啟', url: 'https://evil.example.org/x' } }), 422, 'INVALID_URL_DOMAIN', false);
+    });
+
+    it('429 RATE_LIMITED + Retry-After（每連結每小時 10 則）', async () => {
+        await withPinnedWindow(async () => {
+            let last;
+            for (let i = 0; i < 11; i++) last = await ping();
+            expectErr(last, 429, 'RATE_LIMITED', true);
+            assert.match(last.res.headers.get('Retry-After'), /^[1-9]\d*$/);
+        });
+    });
+});
 
 describe('conformance 登記（必須是本檔最後一個測試）', () => {
     it('實際打到的狀態碼與 helpers 的 CONFORMANCE 登記完全一致（少打或多打都會失敗）', () => {

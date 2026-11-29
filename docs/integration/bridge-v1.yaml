@@ -519,6 +519,73 @@ paths:
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /bridge/v1/notify-owner:
+    post:
+      tags: [messages]
+      summary: 通知攝影師（OA 的 owner）
+      description: |
+        已上線（LM-5B；需 `BRIDGE_ENABLED=1`）。產品通知「這條連結所屬官方帳號的 owner」（客人要找你、選片完成等）。
+        收件人由 LM 決定，產品不能指定，也拿不到 owner 的 LINE userId。
+        只收純文字的 `title`、`body` 與一個按鈕，規則同 `/messages`（不可含 `http(s)://`、不可含控制字元、`action.url` 須在產品登記網域內，否則 `INVALID_URL_DOMAIN`）。
+        owner 必須是「經這個官方帳號的 webhook 互動過」的會員（例如加過好友並傳過訊息）；否則 `OWNER_NOT_REACHABLE`（409，不重試），也不會推給不確定的 id。LINE 回 403（owner 封鎖了官方帳號）同樣回 `OWNER_NOT_REACHABLE`。
+        預算（D1 原子計數）：每連結每小時 10 則（`RATE_LIMITED` ＋ `Retry-After`）、每日 50 則（營運可調；用完回 `QUOTA_EXCEEDED`）。驗證不通過與沒送出的請求不吃預算。
+        沒有冪等紀錄（至少一次）。有帶 `Idempotency-Key` 時會衍生成 LINE 的重試鍵，24 小時內 LINE 不重複投遞。
+        每則訊息消耗 LINE 額度 1；OA 當月額度用盡回 `QUOTA_EXCEEDED`。
+      x-status: implemented
+      x-scope: owner:notify
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, body]
+              additionalProperties: false
+              properties:
+                title: { type: string, minLength: 1, maxLength: 40 }
+                body: { type: string, minLength: 1, maxLength: 300 }
+                action:
+                  type: object
+                  required: [label, url]
+                  additionalProperties: false
+                  properties:
+                    label: { type: string, minLength: 1, maxLength: 20 }
+                    url: { type: string, format: uri, maxLength: 1000 }
+      responses:
+        '200':
+          description: "已送出（LINE 已受理）"
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, sent_at]
+                properties:
+                  status: { type: string, enum: [sent] }
+                  sent_at: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/InvalidKey' }
+        '402': { $ref: '#/components/responses/QuotaExceeded' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: "OWNER_NOT_REACHABLE（owner 沒有經這個官方帳號互動過，或封鎖了它）"
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '413':
+          description: "INVALID_REQUEST，本文過大（> 5000 字元）"
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '422':
+          description: "INVALID_URL_DOMAIN（`action.url` 不在白名單）"
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '429':
+          description: "RATE_LIMITED（每小時上限，或 LINE 端限流），依 `Retry-After` 重試"
+          headers:
+            Retry-After: { $ref: '#/components/headers/RetryAfter' }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
   /bridge/v1/messages:
     post:
       tags: [messages]
@@ -729,6 +796,12 @@ components:
       required: false
       description: 見 `/raw/push` 說明（舊端點用 `X-` 前綴；新端點 `/messages` 用 `Idempotency-Key`）
       schema: { type: string, minLength: 1, maxLength: 128 }
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: 選填。有帶時衍生成 LINE 的重試鍵（24 小時內不重複投遞）；沒有冪等紀錄，不會回放結果。
+      schema: { type: string, minLength: 1, maxLength: 128 }
     IdempotencyKeyRequired:
       name: Idempotency-Key
       in: header
@@ -782,7 +855,7 @@ components:
                 url: { type: string, format: uri, description: "https，主機在產品登記的 url_domains 內" }
     Scope:
       type: string
-      enum: [link:manage, contacts:bind, messages:send, segments:write, events:receive, identity:read, raw:push]
+      enum: [link:manage, contacts:bind, messages:send, segments:write, events:receive, identity:read, owner:notify, raw:push]
     ContactRef:
       type: string
       pattern: '^[A-Za-z0-9_-]{8,64}$'
@@ -901,6 +974,7 @@ components:
                 - INVALID_REQUEST
                 - CONTACT_NOT_BOUND
                 - RECIPIENT_BLOCKED
+                - OWNER_NOT_REACHABLE
                 - INVALID_URL_DOMAIN
                 - IN_PROGRESS
                 - IDEMPOTENCY_KEY_REUSE
