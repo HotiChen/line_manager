@@ -10,7 +10,7 @@
 
 1. [資安問題（Security）](#security)
 2. [Bug](#bugs)
-3. [待開發功能](#features)（含 FEAT-009 成員權限、FEAT-010 危險操作再驗證）
+3. [待開發功能](#features)（含 FEAT-009 成員權限、FEAT-010 危險操作再驗證、FEAT-011 等待動畫）
 4. [人多時才會發生的問題（Scaling）](#scaling)
 
 ---
@@ -492,6 +492,35 @@ if (validIds.length !== ids.length) {
 - 沒通過驗證時，危險路由一律拒絕（伺服器端檢查，不能只靠前端）。
 - 一次驗證只能用在一個操作，不能重放。
 - iPhone 與 Android 的 LINE 內建瀏覽器實測可用（或有明確的退回方式）。
+
+---
+
+### FEAT-011 — 等產品回覆時顯示「…」載入動畫
+
+**狀態**: 🔴 待處理（Tim 2026-11-29 提出；寫成工單）
+**風險**: 中（動到 Bridge 轉發路徑；LINE userId 不可進 Bridge）
+
+**為什麼**
+客人按 `px:ip:*`（工作室方案、查詢進度）時，LM 要把事件轉給 IP 等它回覆（最多約 2.5 秒，逾時才回備援訊息）。這段時間聊天室沒有任何反應，客人可能以為沒按到、再按一次。LINE 有官方的「…」載入動畫可以填這段空白。
+
+**LINE 的規則**
+- API：`POST https://api.line.me/v2/bot/chat/loading/start`，body `{ chatId: <客人 userId>, loadingSeconds: 5–60（5 的倍數）}`。
+- 只能用在一對一聊天室（群組、多人聊天室不行）；OA 送出下一則訊息時動畫自動消失；不算訊息額度。
+
+**要做的**
+- 只在「真的要轉給產品」時才開動畫：通過資格、去重、限流之後，送出請求之前。不轉發的情況（沒連結、被限流、重送）不開，以免動畫轉 5 秒卻沒有回覆。
+- userId 不進 Bridge：由 `event_handler` 傳一個回呼給 `forwardPostback`（例如 `onForwarding()`），回呼裡才用 userId 呼叫 LINE；Bridge 只負責「何時呼叫」。
+- 與轉發並行、不等待結果（用 `ctx.waitUntil`）；動畫 API 失敗只記 log，不影響回覆。
+- `loadingSeconds` 用 5（轉發上限約 2.5 秒，加備援仍在 5 秒內）。
+- `lm:reply`／`lm:flex`／關鍵字回覆是讀 KV、很快，不需要動畫。
+
+**之後可延伸**（另開工單）
+- IP 自己需要較久的處理（例如產生下載連結）時，經 Bridge 請 LM 開動畫：要新增契約端點（只增不改）。
+
+**驗收**
+- 轉給 IP 的按鈕：手機上先看到「…」，IP 回覆後動畫消失、出現回覆。
+- 群組裡按、沒有連結的產品、被限流、LINE 重送同一事件：都不呼叫動畫 API。
+- 測試確認 userId 不出現在 Bridge 的稽核與 log（`test_import_boundary`、`test_bridge_db_boundary` 仍綠）。
 
 ---
 
