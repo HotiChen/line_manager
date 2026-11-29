@@ -86,6 +86,16 @@
 3. **B1 IP 的三個應修**（上表 #2）：在 IP repo 的 session 做；先確認 IP `main` 現況是否已修。
 4. **FEAT-011**（`ISSUES.md`）：設計已寫好，中風險（Bridge 轉發路徑），照守則先寫測試。
 
+### 實測結果（2026-11-29 深夜，Tim 實機）
+| 項目 | 結果 |
+|---|---|
+| A1 GitHub 自動部署 | **還是紅的**。最新一次 Deploy（`861a3a6`，06:48 UTC）仍是 `/memberships` → `Authentication error [code: 10000]`；GitHub secret `CLOUDFLARE_API_TOKEN` 的 `updated_at` 還停在 2026-11-15，新 token 還沒更新上去。建 token 要含 **User → Memberships:Read**（Edit Cloudflare Workers 模板有帶），因為 workflow 刻意不設 `account_id`，wrangler 第一個呼叫就是 `/memberships` |
+| A2 產品功能下拉 | **過**。下拉有「產品功能（已連結產品）」、群組標題 `Image Picker 選片系統`、三個選項（我的相片／工作室方案／查詢進度）、自動帶入網址與中文按鈕標籤；同步後手機按下去 IP 有回。**只有 Rich Menu 有這個下拉**（Quick Reply／Imagemap／Flex 的動作清單沒有 `product`），但後端只看 postback 前綴，那些地方手動填 `px:ip:plans` 一樣會通 |
+| A3 殘留分眾規則 | **過**，熱茶小秘書乾淨、沒有殘留，兩個帳號互不干擾 |
+| A6 Flow Designer 寫回 | **四個檢查點全過**：手機按那格出 Flex、分眾規則改指新選單、「到編輯器修改」會自動選好選單（`?edit=`，先前沒在真頁面測過）、編輯器改過後的「已在別處改過」提示與重設 |
+| 電腦版看不到回覆 | 不是 bug，是同步時間差，後來正常 |
+| 產品回覆的版面 | 太擠。`buildFlexMessage` 改了（`780411d`）：標題下加分隔線、內文按行拆成獨立 text、留白統一、按鈕改 LINE 綠。**要本機 `npm run deploy` 才會上線** |
+
 ### Flow Designer 已知小尾巴（未排程）
 - 節點用 `+` `-` 縮放後線可能對不準（`transform: scale`，`edgeEndpoints` 用 `offsetWidth/Height` 沒乘縮放）。
 - 觸控（手機／平板）不能拖線改接；改接只支援滑鼠。
