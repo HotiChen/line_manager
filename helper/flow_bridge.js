@@ -6,6 +6,7 @@
  * 3. summarizeSegmentedEntryRules：整理分眾圖文選單入口清單，供畫布檢視與快速放置
  */
 import { matchActionToCatalogItem, flattenCatalogItems } from './richmenu_catalog.js';
+import { messageTypeActionSupport } from './message_types.js';
 
 const MAX_REPLIES_PER_KEYWORD = 5;
 
@@ -433,5 +434,200 @@ export function findCurrentRichMenu({ richMenuId, alias, name } = {}, richmenus 
 export function richMenuButtonsDiffer(buttons = [], areas = []) {
   const a = (Array.isArray(buttons) ? buttons : []).map(b => stableJson({ bounds: b && b.bounds, action: b && b.action }));
   const b = (Array.isArray(areas) ? areas : []).map(x => stableJson({ bounds: x && x.bounds, action: x && x.action }));
+  return { changed: a.length !== b.length || a.some((v, i) => v !== b[i]), before: a.length, after: b.length };
+}
+
+/* ── Imagemap（圖文訊息）的區域寫回 ──────────────────────────────────────────
+ * LINE 的 imagemap 只接受 uri / message / clipboard。放 postback、或再連到另一則
+ * imagemap，LINE 會拒收**整則訊息**，客人什麼都收不到。白名單一律以
+ * helper/message_types.js 的 messageTypeActionSupport.imagemap 為準（後端
+ * worker_src/lib/line_client.js 的 normalizeImagemapActions 是同一份規則的最後一道），
+ * 不要在這裡再寫死一份。
+ */
+
+/** 畫布節點接到 imagemap 區域時，會產生哪一種 LINE action type */
+const IMAGEMAP_NODE_ACTION_KIND = {
+  url: 'uri',
+  message_text: 'message',
+  keyword: 'keyword',
+  message_flex: 'postback',
+  postback: 'postback',
+  richmenu: 'richmenuswitch',
+  message_imagemap: 'imagemap',
+};
+
+/** 講給人聽的節點名稱（toast 要說清楚「對方是什麼」） */
+const IMAGEMAP_NODE_KIND_NAMES = {
+  url: '開啟網址',
+  message_text: '文字訊息',
+  keyword: '關鍵字',
+  message_flex: 'Flex 訊息',
+  postback: 'Postback／產品功能',
+  richmenu: 'Rich Menu 切換',
+  message_imagemap: '另一則圖文訊息',
+};
+
+const IMAGEMAP_ACTION_TYPE_NAMES = {
+  postback: 'postback',
+  richmenuswitch: 'richmenuswitch（切換選單）',
+  imagemap: 'imagemap（巢狀圖文訊息）',
+};
+
+/** LINE message action 的 text 上限 */
+const IMAGEMAP_MESSAGE_TEXT_MAX = 400;
+
+function imagemapTypeAllowed(type) {
+  return messageTypeActionSupport.imagemap.includes(type);
+}
+
+/**
+ * 把一個畫布節點轉成 imagemap 的區域動作（不含 area 座標）。
+ * 不合法的型別當場回 error，呼叫端要據此**拒絕建立連線**並說明原因。
+ *
+ * @param {object|null|undefined} node 畫布節點
+ * @returns {{action: object}|{error: string, actionType: string|null}}
+ */
+export function imagemapActionForFlowNode(node) {
+  if (!node || typeof node !== 'object') return { error: '找不到連到的節點', actionType: null };
+  const d = node.data || {};
+  const kind = IMAGEMAP_NODE_ACTION_KIND[node.type] || null;
+  const name = IMAGEMAP_NODE_KIND_NAMES[node.type] || '這種節點';
+
+  if (!kind) return { error: `「${name}」只是示意，不能當圖文訊息的區域動作`, actionType: null };
+  if (!imagemapTypeAllowed(kind)) {
+    const typeName = IMAGEMAP_ACTION_TYPE_NAMES[kind] || kind;
+    return {
+      error: `接到「${name}」會變成 ${typeName} 動作，LINE 的圖文訊息只接受開啟網址與文字訊息；這樣送出去整則訊息會被 LINE 退回，客人什麼都收不到`,
+      actionType: kind,
+    };
+  }
+
+  switch (node.type) {
+    case 'url': {
+      const url = typeof d.url === 'string' ? d.url.trim() : '';
+      if (!/^https:\/\//i.test(url) && !/^line:\/\//i.test(url) && !/^tel:/i.test(url)) {
+        return { error: '開啟網址節點的網址要是 https://', actionType: 'uri' };
+      }
+      return { action: { type: 'uri', linkUri: url } };
+    }
+    case 'message_text': {
+      const text = typeof d.text === 'string' ? d.text.trim() : '';
+      if (!text) return { error: '文字訊息節點還沒填內容', actionType: 'message' };
+      if (text.length > IMAGEMAP_MESSAGE_TEXT_MAX) {
+        return { error: `文字訊息超過 ${IMAGEMAP_MESSAGE_TEXT_MAX} 字，無法放進圖文訊息的區域`, actionType: 'message' };
+      }
+      return { action: { type: 'message', text } };
+    }
+    case 'keyword': {
+      const kw = String(d.keyword || '').split(',')[0].trim();
+      if (!kw) return { error: '關鍵字節點還沒填關鍵字', actionType: 'keyword' };
+      // LINE 沒有 keyword action：點了就是幫客人送出這段文字，再由關鍵字自動回覆接手
+      return { action: { type: 'message', text: kw } };
+    }
+    default:
+      return { error: `「${name}」不能當圖文訊息的區域動作`, actionType: kind };
+  }
+}
+
+/** 區域動作去掉 area 座標後，實際要送給 LINE 的那一半 */
+function imagemapActionOnly(area) {
+  if (!area || typeof area !== 'object') return null;
+  const { area: _bounds, ...rest } = area;
+  return rest;
+}
+
+/** 節點是不是「展開這個區域時照原動作畫出來的那個」（沒改接過） */
+function imagemapNodeMatchesAction(node, area) {
+  if (!node || !area) return false;
+  const d = node.data || {};
+  switch (area.type) {
+    case 'uri': return node.type === 'url' && d.url === area.linkUri;
+    case 'message':
+      if (node.type === 'message_text') return d.text === area.text;
+      if (node.type === 'keyword') return typeof d.label === 'string' && d.label === `🔑 ${area.text}`;
+      return false;
+    // 既有的不合法資料展開出來的節點：維持原樣，由 invalid 標示，不要當成改接
+    case 'postback': return node.type === 'postback' && !d.isMenuSwitch && d.data === area.data;
+    case 'richmenuswitch': return node.type === 'postback' && d.isMenuSwitch === true && d.targetRichmenuId === area.richMenuAliasId;
+    default: return false;
+  }
+}
+
+/** 兩個區域動作做的事是否相同 */
+function sameImagemapAction(a, b) {
+  if (!a || !b || a.type !== b.type) return false;
+  if (a.type === 'uri') return a.linkUri === b.linkUri;
+  if (a.type === 'message') return a.text === b.text;
+  return false;
+}
+
+/**
+ * 依畫布上「Imagemap 區域 → 節點」的連線，算出要存回 /imagemap/save 的新 actions 與變更清單。
+ * 沒連線或仍接著原本展開出來的節點 → 維持原動作；改接到別的節點 → 換成該節點的動作。
+ *
+ * @param {object} params
+ * @param {string} params.imagemapNodeId 畫布上的 Imagemap 節點 id
+ * @param {Array<object>} params.actions 目前儲存的區域（含 area 座標）
+ * @param {Array<object>} params.nodes 畫布節點
+ * @param {Array<object>} params.edges 畫布連線
+ * @returns {{actions: Array<object>, changes: Array<{index: number, before: object, after: object}>, errors: Array<{index: number, message: string}>, invalid: Array<{index: number, type: string, message: string}>}}
+ */
+export function planImagemapWriteBack({ imagemapNodeId, actions = [], nodes = [], edges = [] }) {
+  const nodeMap = new Map((Array.isArray(nodes) ? nodes : []).filter(n => n && n.id).map(n => [n.id, n]));
+  const out = [];
+  const changes = [];
+  const errors = [];
+  const invalid = [];
+
+  (Array.isArray(actions) ? actions : []).forEach((area, i) => {
+    const original = area && typeof area === 'object' ? area : null;
+    const originalAction = imagemapActionOnly(original);
+
+    if (originalAction && originalAction.type && !imagemapTypeAllowed(originalAction.type)) {
+      const typeName = IMAGEMAP_ACTION_TYPE_NAMES[originalAction.type] || originalAction.type;
+      invalid.push({
+        index: i,
+        type: originalAction.type,
+        message: `區域 ${i + 1} 目前是 ${typeName}，LINE 的圖文訊息不接受；這則訊息送出去會被整則退回，請改接到「開啟網址」或「文字訊息」節點再寫回`,
+      });
+    }
+
+    const outgoing = (Array.isArray(edges) ? edges : []).filter(e => e && e.source === imagemapNodeId && e.sourceHandle === `action_${i}`);
+    if (outgoing.length > 1) {
+      errors.push({ index: i, message: `區域 ${i + 1} 接了 ${outgoing.length} 條線，一個區域只能接一條` });
+      out.push(original);
+      return;
+    }
+
+    const target = outgoing.length === 1 ? nodeMap.get(outgoing[0].target) : null;
+    if (!target || imagemapNodeMatchesAction(target, original)) {
+      out.push(original);
+      return;
+    }
+
+    const r = imagemapActionForFlowNode(target);
+    if (r.error) {
+      errors.push({ index: i, message: `區域 ${i + 1}：${r.error}` });
+      out.push(original);
+      return;
+    }
+    if (sameImagemapAction(r.action, originalAction)) {
+      out.push(original);
+      return;
+    }
+    out.push({ ...(original && original.area ? { area: original.area } : {}), ...r.action });
+    changes.push({ index: i, before: originalAction, after: r.action });
+  });
+
+  return { actions: out, changes, errors, invalid };
+}
+
+/**
+ * 畫布上記的區域和儲存的 imagemap 是否不同（在圖文訊息編輯器改過）。
+ * @returns {{changed: boolean, before: number, after: number}}
+ */
+export function imagemapAreasDiffer(canvasActions = [], savedActions = []) {
+  const a = (Array.isArray(canvasActions) ? canvasActions : []).map(stableJson);
+  const b = (Array.isArray(savedActions) ? savedActions : []).map(stableJson);
   return { changed: a.length !== b.length || a.some((v, i) => v !== b[i]), before: a.length, after: b.length };
 }

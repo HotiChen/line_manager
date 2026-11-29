@@ -325,3 +325,119 @@ describe('helper/flow_bridge.js — 選單在別處改過（findCurrentRichMenu 
         assert.equal(richMenuButtonsDiffer(one, [{ ...one[0], action: { type: 'uri', uri: 'https://b', label: 'A' } }]).changed, true);
     });
 });
+
+describe('helper/flow_bridge.js — 寫回 Imagemap（imagemapActionForFlowNode / planImagemapWriteBack）', () => {
+    const areas = [
+        { area: { x: 0, y: 0, width: 10, height: 10 }, type: 'uri', linkUri: 'https://imhoti.tw/studio/' },
+        { area: { x: 10, y: 0, width: 10, height: 10 }, type: 'message', text: '營業時間' },
+        { area: { x: 20, y: 0, width: 10, height: 10 }, type: 'postback', data: 'px:ip:plans' },
+    ];
+    const base = () => ({
+        nodes: [
+            { id: 'im', type: 'message_imagemap', data: { imagemapId: 'https://imhoti.tw/img/a', baseUrl: 'https://imhoti.tw/img/a', actions: areas } },
+            { id: 'n0', type: 'url', data: { url: 'https://imhoti.tw/studio/', label: '🗺️ 1 - imhoti.tw/studio' } },
+            { id: 'n1', type: 'message_text', data: { text: '營業時間' } },
+            { id: 'n2', type: 'postback', data: { data: 'px:ip:plans', label: '🗺️ 3 - 工作室方案' } },
+            { id: 'txt', type: 'message_text', data: { text: '歡迎光臨' } },
+            { id: 'kw', type: 'keyword', data: { keyword: '預約,booking' } },
+            { id: 'url2', type: 'url', data: { url: 'https://imhoti.tw/booking', label: '預約' } },
+            { id: 'flex', type: 'message_flex', data: { flexId: 'flex_u_1764400000000_abc', title: '方案卡' } },
+            { id: 'im2', type: 'message_imagemap', data: { baseUrl: 'https://imhoti.tw/img/b' } },
+            { id: 'rm', type: 'richmenu', data: { richmenuId: 'rm-1', name: '主選單' } },
+        ],
+        edges: [
+            { source: 'im', sourceHandle: 'action_0', target: 'n0' },
+            { source: 'im', sourceHandle: 'action_1', target: 'n1' },
+            { source: 'im', sourceHandle: 'action_2', target: 'n2' },
+        ],
+    });
+
+    it('白名單以 messageTypeActionSupport.imagemap 為準：網址／文字／關鍵字可以，Flex／產品 postback／選單切換／另一則 imagemap 不行', async () => {
+        const { imagemapActionForFlowNode } = await import('../../helper/flow_bridge.js');
+        const { messageTypeActionSupport } = await import('../../helper/message_types.js');
+        assert.deepEqual(messageTypeActionSupport.imagemap, ['uri', 'message', 'keyword']);
+
+        const { nodes } = base();
+        const byId = (id) => nodes.find(n => n.id === id);
+
+        assert.deepEqual(imagemapActionForFlowNode(byId('url2')).action, { type: 'uri', linkUri: 'https://imhoti.tw/booking' });
+        assert.deepEqual(imagemapActionForFlowNode(byId('txt')).action, { type: 'message', text: '歡迎光臨' });
+        // keyword 會被 createAction／normalizeImagemapActions 轉成 message，這裡直接產生 message
+        assert.deepEqual(imagemapActionForFlowNode(byId('kw')).action, { type: 'message', text: '預約' });
+
+        for (const [id, kind] of [['flex', 'postback'], ['n2', 'postback'], ['rm', 'richmenuswitch'], ['im2', 'imagemap']]) {
+            const r = imagemapActionForFlowNode(byId(id));
+            assert.equal(r.action, undefined, `${id} 不該被接受`);
+            assert.equal(r.actionType, kind);
+            assert.ok(/LINE/.test(r.error), `錯誤訊息要說明 LINE 不接受：${r.error}`);
+        }
+        assert.ok(imagemapActionForFlowNode(null).error);
+        assert.ok(imagemapActionForFlowNode({ id: 'x', type: 'url', data: { url: 'ftp://nope' } }).error);
+    });
+
+    it('沒改接 → 區域原封不動（含既有的 postback），沒有變更', async () => {
+        const { planImagemapWriteBack } = await import('../../helper/flow_bridge.js');
+        const { nodes, edges } = base();
+        const plan = planImagemapWriteBack({ imagemapNodeId: 'im', actions: areas, nodes, edges });
+        assert.deepEqual(plan.changes, []);
+        assert.deepEqual(plan.errors, []);
+        assert.deepEqual(plan.actions, areas);
+    });
+
+    it('既有資料是 LINE 不接受的型別 → 列進 invalid（不默默吃掉，也不自己改掉）', async () => {
+        const { planImagemapWriteBack } = await import('../../helper/flow_bridge.js');
+        const { nodes, edges } = base();
+        const plan = planImagemapWriteBack({ imagemapNodeId: 'im', actions: areas, nodes, edges });
+        assert.deepEqual(plan.invalid.map(v => v.index), [2]);
+        assert.equal(plan.invalid[0].type, 'postback');
+        assert.deepEqual(plan.actions[2], areas[2]);
+    });
+
+    it('改接到文字訊息／開啟網址 → 換成新動作但保留 area；label 不寫進 imagemap action', async () => {
+        const { planImagemapWriteBack } = await import('../../helper/flow_bridge.js');
+        const { nodes, edges } = base();
+        edges[0].target = 'txt';
+        edges[1].target = 'url2';
+        const plan = planImagemapWriteBack({ imagemapNodeId: 'im', actions: areas, nodes, edges });
+        assert.deepEqual(plan.errors, []);
+        assert.deepEqual(plan.changes.map(c => c.index), [0, 1]);
+        assert.deepEqual(plan.actions[0], { area: areas[0].area, type: 'message', text: '歡迎光臨' });
+        assert.deepEqual(plan.actions[1], { area: areas[1].area, type: 'uri', linkUri: 'https://imhoti.tw/booking' });
+        assert.ok(!('label' in plan.actions[1]));
+        assert.deepEqual(plan.changes[0].before, { type: 'uri', linkUri: 'https://imhoti.tw/studio/' });
+    });
+
+    it('改接到會變成 postback 的節點、或一個區域兩條線 → 列為錯誤，該區域維持原樣', async () => {
+        const { planImagemapWriteBack } = await import('../../helper/flow_bridge.js');
+        const { nodes, edges } = base();
+        edges[0].target = 'flex';
+        edges.push({ source: 'im', sourceHandle: 'action_1', target: 'url2' });
+        const plan = planImagemapWriteBack({ imagemapNodeId: 'im', actions: areas, nodes, edges });
+        assert.deepEqual(plan.errors.map(e => e.index), [0, 1]);
+        assert.ok(plan.errors[0].message.startsWith('區域 1：'));
+        assert.ok(/兩|2 條線|只能接一條/.test(plan.errors[1].message));
+        assert.deepEqual(plan.changes, []);
+        assert.deepEqual(plan.actions, areas);
+    });
+
+    it('改接到「做的事一樣」的節點 → 不算變更', async () => {
+        const { planImagemapWriteBack } = await import('../../helper/flow_bridge.js');
+        const { nodes, edges } = base();
+        nodes.push({ id: 'same', type: 'message_text', data: { text: '營業時間' } });
+        edges[1].target = 'same';
+        const plan = planImagemapWriteBack({ imagemapNodeId: 'im', actions: areas, nodes, edges });
+        assert.deepEqual(plan.changes, []);
+        assert.deepEqual(plan.actions[1], areas[1]);
+    });
+
+    it('imagemapAreasDiffer：區域數或任一格的範圍／動作不同才算改過（鍵順序不算）', async () => {
+        const { imagemapAreasDiffer } = await import('../../helper/flow_bridge.js');
+        const reordered = areas.map(a => ({ ...a }));
+        reordered[0] = { linkUri: 'https://imhoti.tw/studio/', type: 'uri', area: { height: 10, width: 10, y: 0, x: 0 } };
+        assert.equal(imagemapAreasDiffer(areas, reordered).changed, false);
+        assert.deepEqual(imagemapAreasDiffer(areas, areas.slice(0, 2)), { changed: true, before: 3, after: 2 });
+        const edited = areas.map(a => ({ ...a }));
+        edited[1] = { ...edited[1], text: '公休日' };
+        assert.equal(imagemapAreasDiffer(areas, edited).changed, true);
+    });
+});

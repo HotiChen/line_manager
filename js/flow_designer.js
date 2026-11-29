@@ -9,7 +9,7 @@ import { dataLoader } from './flow_designer_data_loader.js';
 import FlowNodeAdapter from './flow_node_adapter.js';
 import { ApiClient as api } from '../helper/api.client.js';
 import { setInnerHTML } from '../helper/security.js';
-import { extractKeywordRulesFromFlow, summarizeSegmentedEntryRules, postbackDisplayName, uriDisplayName, planRichMenuWriteBack, formatFlowActionLabel, findCurrentRichMenu, richMenuButtonsDiffer } from '../helper/flow_bridge.js';
+import { extractKeywordRulesFromFlow, summarizeSegmentedEntryRules, postbackDisplayName, uriDisplayName, planRichMenuWriteBack, formatFlowActionLabel, findCurrentRichMenu, richMenuButtonsDiffer, planImagemapWriteBack, imagemapActionForFlowNode, imagemapAreasDiffer } from '../helper/flow_bridge.js';
 
 function escapeHtml(str) {
     if (typeof str !== 'string') return str;
@@ -36,6 +36,7 @@ const FD_ALLOWED = new Set([
     'updateMessageType', 'updateMessageContent', 'addSequenceMessage', 'updateSequenceDelay', 'updateNodeKeyword',
     'updateNodeMatchType', 'updateNodeDelay', 'updateNodeTagOperation', 'updateNodeTags', 'reloadData',
     'drawRichmenuButtons', 'drawImagemapAreas', 'startConnectionDrag', 'writeBackRichmenu', 'resetRichmenuFromLine', 'openRichmenuEditor',
+    'writeBackImagemap', 'resetImagemapFromLine',
 ]);
 
 function fdArgs(el, event) {
@@ -1656,7 +1657,7 @@ export class FlowDesigner {
     /**
      * 創建連線
      */
-    createEdge(sourceId, sourceHandle, targetId, targetHandle) {
+    createEdge(sourceId, sourceHandle, targetId, targetHandle, options = {}) {
 
         // 檢查是否已存在相同連線
         const exists = this.edges.some(e =>
@@ -1669,6 +1670,12 @@ export class FlowDesigner {
             console.warn(`[createEdge] 連線已存在`);
             toast.warning('該連線已存在');
             return;
+        }
+
+        // Imagemap 區域：LINE 只接受 uri / message，接到會變成 postback 的節點就當場擋下
+        if (!options.force) {
+            const rejection = this.imagemapEdgeRejection(sourceId, sourceHandle, targetId);
+            if (rejection) { toast.error(rejection); return; }
         }
 
         // 檢查是否會形成循環（選單之間互相切換是正常的來回，不算）
@@ -1933,6 +1940,8 @@ export class FlowDesigner {
             toast.error('無法創建循環連線');
             return false;
         }
+        const imagemapRejection = this.imagemapEdgeRejection(edge.source, edge.sourceHandle, newTargetId);
+        if (imagemapRejection) { toast.error(imagemapRejection); return false; }
         this.pushHistory();
         edge.target = newTargetId;
         delete edge.bend;
@@ -1946,9 +1955,12 @@ export class FlowDesigner {
         const source = this.nodes.find(n => n.id === edge.source);
         const fromMenu = source && [NodeTypes.RICHMENU, NodeTypes.MESSAGE_FLEX, NodeTypes.MESSAGE_IMAGEMAP].includes(source.type);
         if (fromMenu) {
-            toast.warning(source.type === NodeTypes.RICHMENU
-                ? '已改接（還沒寫進 LINE）。點 Rich Menu 節點 →「寫回 Rich Menu」才會生效。'
-                : '已改接（只改畫布）。實際的按鈕動作沒有變，要改請到該訊息的編輯頁。');
+            const writeBackHint = {
+                [NodeTypes.RICHMENU]: '已改接（還沒寫進 LINE）。點 Rich Menu 節點 →「寫回 Rich Menu」才會生效。',
+                [NodeTypes.MESSAGE_IMAGEMAP]: '已改接（還沒存起來）。點 Imagemap 節點 →「寫回 Imagemap」才會生效。',
+            };
+            toast.warning(writeBackHint[source.type]
+                || '已改接（只改畫布）。實際的按鈕動作沒有變，要改請到該訊息的編輯頁。');
         } else {
             toast.success('已改接');
         }
@@ -2473,6 +2485,21 @@ export class FlowDesigner {
      * Rich Menu 的按鈕線、以及「切換選單 → 目標選單」的線：選單 A ⇄ B 互相切換本來就是一個圈，不擋。
      * （畫布不會照連線自動執行，發佈關鍵字也只看關鍵字直接連到的回覆，有圈不會跑不完。）
      */
+    /**
+     * Imagemap 區域連到這個節點，LINE 收不收？收不了就回一句話說明原因（給 toast 用），可以就回 null。
+     * LINE 的圖文訊息只接受 uri / message / clipboard：接到 Flex、產品功能、選單切換、另一則圖文訊息
+     * 都會變成 postback，整則訊息會被 LINE 退回，所以連線不要建立。
+     */
+    imagemapEdgeRejection(sourceId, sourceHandle, targetId) {
+        const source = this.nodes.find(n => n.id === sourceId);
+        if (!source || source.type !== NodeTypes.MESSAGE_IMAGEMAP) return null;
+        const m = /^action_(\d+)$/.exec(String(sourceHandle || ''));
+        if (!m) return null;
+        const target = this.nodes.find(n => n.id === targetId);
+        const r = imagemapActionForFlowNode(target);
+        return r.error ? `區域 ${Number(m[1]) + 1}：${r.error}` : null;
+    }
+
     isMenuNavigationEdge(sourceId, targetId) {
         const src = this.nodes.find(n => n.id === sourceId);
         const tgt = this.nodes.find(n => n.id === targetId);
@@ -3211,6 +3238,11 @@ export class FlowDesigner {
         // ✅ 判斷是否已載入（有 actions）
         const isLoaded = node.data.actions && node.data.actions.length > 0;
         const shouldDisableSelector = isLoaded;
+        const catalog = dataLoader.cache.productCatalog;
+        // 畫布上改接過、還沒寫回的區域；以及儲存的資料裡 LINE 不接受的型別
+        const pending = isLoaded
+            ? planImagemapWriteBack({ imagemapNodeId: node.id, actions: node.data.actions, nodes: this.nodes, edges: this.edges })
+            : { changes: [], errors: [], invalid: [] };
 
         return `
             ${dataLoader.renderResourceSelector('imagemap', node.data.imagemapId, shouldDisableSelector)}
@@ -3229,14 +3261,33 @@ export class FlowDesigner {
                         <i class="bi bi-diagram-3"></i> 展開所有區域
                     </button>
                 </div>
+                ${node.data.baseUrl ? `
+                <div id="im-drift-${node.id}" class="mt-2"></div>
+                <div class="mt-2 d-flex gap-2">
+                    <button class="btn btn-sm btn-primary flex-fill" title="把畫布上改接的區域存進這則圖文訊息"
+                            data-fd-click="writeBackImagemap" data-fd-args='["${node.id}"]'>
+                        <i class="bi bi-cloud-upload"></i> 寫回 Imagemap${pending.changes.length ? `（${pending.changes.length}）` : ''}
+                    </button>
+                    <button class="btn btn-sm btn-outline-secondary flex-fill" title="丟掉畫布上的改接，重新照儲存的內容畫"
+                            data-fd-click="resetImagemapFromLine" data-fd-args='["${node.id}"]'>
+                        <i class="bi bi-arrow-counterclockwise"></i> 重設回目前設定
+                    </button>
+                </div>` : ''}
                 <div class="mt-3">
                     <label class="form-label">可點擊區域</label>
                     <div class="list-group list-group-flush">
-                        ${node.data.actions.map((action, idx) => `
+                        ${node.data.actions.map((action, idx) => {
+                            const change = pending.changes.find(c => c.index === idx);
+                            const err = pending.errors.find(e => e.index === idx);
+                            const bad = pending.invalid.find(v => v.index === idx);
+                            return `
                             <div class="list-group-item small">
-                                <strong>區域 ${idx + 1}:</strong> ${action.type === 'uri' ? '🔗 ' + (action.linkUri || 'URL') : action.type === 'message' ? '💬 ' + (action.text || 'Message') : '📦 ' + action.type}
-                            </div>
-                        `).join('')}
+                                <strong>區域 ${idx + 1}:</strong> ${formatFlowActionLabel(action, catalog)}
+                                ${bad ? `<div class="text-danger">⚠ ${bad.message}</div>` : ''}
+                                ${change ? `<div class="text-primary">→ ${formatFlowActionLabel(change.after, catalog)}（尚未寫回）</div>` : ''}
+                                ${err ? `<div class="text-danger">⚠ ${err.message}</div>` : ''}
+                            </div>`;
+                        }).join('')}
                     </div>
                 </div>
             ` : '<p class="text-muted small mt-2">尚未選擇 Imagemap</p>'}
@@ -3919,9 +3970,10 @@ export class FlowDesigner {
                     default:
                 }
 
-                // 創建連線
+                // 創建連線（展開的是「目前儲存的內容」，既有的不合法型別也要畫出來讓人看到，所以跳過型別檢查）
                 if (newNode) {
-                    this.createEdge(imagemapNode.id, `action_${i}`, newNode.id, 'input');
+                    if (newNode.data) newNode.data.expandedFrom = imagemapNode.id; // 重設時用來找回自己展開出來的節點
+                    this.createEdge(imagemapNode.id, `action_${i}`, newNode.id, 'input', { force: true });
                 }
 
                 currentY += verticalGap;
@@ -5759,6 +5811,196 @@ export class FlowDesigner {
         this.saveToLocalStorage();
         if (this.selectedNode === node.id) this.showNodeProperties(node.id);
         toast.success('已照 LINE 上目前的設定重新畫出按鈕');
+    }
+
+    /** 讀目前儲存的圖文訊息清單（不吃快取，寫回前要拿最新的） */
+    async fetchSavedImagemaps() {
+        const data = await api.get('/imagemap/list');
+        const list = Array.isArray(data && data.imagemaps) ? data.imagemaps : [];
+        dataLoader.cache.imagemaps = list;
+        return list;
+    }
+
+    /** 在側欄顯示「這則圖文訊息已在編輯器改過」 */
+    showImagemapDrift(node, diff) {
+        const box = document.getElementById(`im-drift-${node.id}`);
+        if (!box) return;
+        box.replaceChildren();
+        if (!diff || !diff.changed) return;
+        const alert = document.createElement('div');
+        alert.className = 'alert alert-warning small mb-0 py-2';
+        alert.textContent = diff.before !== diff.after
+            ? `這則圖文訊息已經在別處改過（區域 ${diff.before} → ${diff.after} 個）。請按「重設回目前設定」更新畫布。`
+            : '這則圖文訊息已經在別處改過（區域內容不同）。請按「重設回目前設定」更新畫布。';
+        box.appendChild(alert);
+    }
+
+    /**
+     * 把畫布上「Imagemap 區域 → 節點」的改接存回圖文訊息（既有的 /imagemap/save，整份清單覆寫）。
+     * LINE 的圖文訊息只接受 uri / message，型別檢查在連線時就擋過一次，這裡是最後一道。
+     */
+    async writeBackImagemap(nodeId) {
+        const node = this.nodes.find(n => n.id === nodeId);
+        if (!node || node.type !== NodeTypes.MESSAGE_IMAGEMAP || !node.data.baseUrl) return;
+
+        let saved;
+        let current;
+        try {
+            saved = await this.fetchSavedImagemaps();
+            current = saved.find(i => i && i.baseUrl === node.data.baseUrl);
+        } catch (err) {
+            console.error('[writeBackImagemap] 讀取失敗:', err);
+            toast.error('讀取目前的圖文訊息失敗，請稍後再試');
+            return;
+        }
+        if (!current) { toast.error('找不到這則圖文訊息（可能已被刪除），請按「重設回目前設定」或重新選擇'); return; }
+
+        const diff = imagemapAreasDiffer(node.data.actions, current.actions || []);
+        if (diff.changed) {
+            this.showImagemapDrift(node, diff);
+            toast.warning('這則圖文訊息已在編輯器改過，請先按「重設回目前設定」再改接、寫回，以免蓋掉剛才的修改');
+            return;
+        }
+
+        const plan = planImagemapWriteBack({ imagemapNodeId: node.id, actions: node.data.actions, nodes: this.nodes, edges: this.edges });
+        const catalog = dataLoader.cache.productCatalog;
+        const { bsModal, body, footer } = this._createDomModal('寫回 Imagemap', 'bi-cloud-upload text-primary');
+
+        const addLine = (cls, text) => { const el = document.createElement('div'); el.className = cls; el.textContent = text; body.appendChild(el); return el; };
+        addLine('fw-bold mb-2', `圖文訊息：${node.data.altText || node.data.title || node.data.baseUrl}`);
+
+        if (plan.errors.length > 0) {
+            addLine('alert alert-danger', '有區域接到 LINE 不接受的節點，請先改好再寫回：');
+            plan.errors.forEach(e => addLine('small text-danger mb-1', `• ${e.message}`));
+        }
+        if (plan.invalid.length > 0) {
+            addLine('alert alert-warning small', '這則圖文訊息裡本來就有 LINE 不接受的區域（寫回時原樣保留，但送出去會被整則退回）：');
+            plan.invalid.forEach(v => addLine('small text-warning-emphasis mb-1', `• ${v.message}`));
+        }
+        if (plan.changes.length === 0 && plan.errors.length === 0) {
+            addLine('alert alert-info mb-0', '畫布上沒有改接過的區域，不需要寫回。');
+        }
+        if (plan.changes.length > 0) {
+            addLine('mb-1', '這次會改的區域：');
+            const list = document.createElement('ul');
+            list.className = 'small';
+            for (const c of plan.changes) {
+                const li = document.createElement('li');
+                li.textContent = `區域 ${c.index + 1}：${formatFlowActionLabel(c.before, catalog)} → ${formatFlowActionLabel(c.after, catalog)}`;
+                list.appendChild(li);
+            }
+            body.appendChild(list);
+            addLine('alert alert-warning small mb-0', '寫回後，客人點這張圖的那一格就會照新的動作走（圖片與區域範圍不變）。');
+        }
+
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'btn btn-secondary';
+        cancel.setAttribute('data-bs-dismiss', 'modal');
+        cancel.textContent = '取消';
+        footer.appendChild(cancel);
+
+        if (plan.changes.length > 0 && plan.errors.length === 0) {
+            const go = document.createElement('button');
+            go.type = 'button';
+            go.className = 'btn btn-primary';
+            go.textContent = `確認寫回（${plan.changes.length} 格）`;
+            go.onclick = async () => {
+                go.disabled = true;
+                go.textContent = '寫回中...';
+                const ok = await this._submitImagemapWriteBack(node, plan, saved);
+                if (ok) bsModal.hide();
+                else { go.disabled = false; go.textContent = '再試一次'; }
+            };
+            footer.appendChild(go);
+        }
+        bsModal.show();
+    }
+
+    async _submitImagemapWriteBack(node, plan, saved) {
+        try {
+            const imagemaps = saved.map(i => (i && i.baseUrl === node.data.baseUrl ? { ...i, actions: plan.actions } : i));
+            const result = await api.post('/imagemap/save', { imagemaps });
+            if (!result || result.success !== true) {
+                toast.error(`寫回失敗：${(result && result.error) || '伺服器沒有回報結果'}`);
+                return false;
+            }
+            node.data.actions = plan.actions;
+            dataLoader.cache.imagemaps = imagemaps;
+            this.saveToLocalStorage();
+            if (this.selectedNode === node.id) this.showNodeProperties(node.id);
+            toast.success(`已寫回 Imagemap（${plan.changes.length} 格）`);
+            return true;
+        } catch (err) {
+            console.error('[writeBackImagemap] 失敗:', err);
+            toast.error(`寫回失敗：${err.message || err}`);
+            return false;
+        }
+    }
+
+    /**
+     * 重設回目前設定：丟掉這則 Imagemap 在畫布上的改接，照儲存的內容重新畫出區域。
+     * 只刪「展開時自動產生、重設後沒有任何連線」的節點；自己放的節點保留。
+     */
+    resetImagemapFromLine(nodeId) {
+        const node = this.nodes.find(n => n.id === nodeId);
+        if (!node || node.type !== NodeTypes.MESSAGE_IMAGEMAP || !node.data.baseUrl) return;
+        this.showConfirm(
+            '重設回目前設定',
+            '會丟掉這則圖文訊息在畫布上的改接，照目前儲存的內容重新畫出區域。<br>你自己放的節點不會被刪。',
+            () => this._executeResetImagemap(node)
+        );
+    }
+
+    async _executeResetImagemap(node) {
+        showLoader('讀取目前的圖文訊息...');
+        let current = null;
+        try {
+            const saved = await this.fetchSavedImagemaps();
+            current = saved.find(i => i && i.baseUrl === node.data.baseUrl) || null;
+        } catch (err) {
+            console.error('[resetImagemapFromLine] 讀取失敗:', err);
+        } finally {
+            hideLoader();
+        }
+        if (!current) { toast.error('找不到這則圖文訊息（可能已被刪除）。請刪掉這個節點後重新選擇。'); return; }
+
+        this.pushHistory();
+        const outgoing = this.edges.filter(e => e.source === node.id);
+        const formerTargets = new Set(outgoing.map(e => e.target));
+        const removeEdgeDom = (edge) => {
+            if (edge._abortController) edge._abortController.abort();
+            for (const el of this.svgLayer.querySelectorAll(`[id="${edge.id}"], circle[data-edge-id="${edge.id}"], circle[data-edge-retarget="${edge.id}"]`)) el.remove();
+        };
+        outgoing.forEach(removeEdgeDom);
+        this.edges = this.edges.filter(e => e.source !== node.id);
+
+        // 這則圖文訊息展開出來的節點（含之前改接時被斷開的），重設後沒有任何連線就刪掉
+        const autoMade = (n) => n && n.type !== NodeTypes.MESSAGE_IMAGEMAP && typeof n.data?.label === 'string' && /^🗺️ \d+ - /.test(n.data.label);
+        const orphanIds = this.nodes.filter(n => {
+            if (!autoMade(n)) return false;
+            if (!formerTargets.has(n.id) && n.data.expandedFrom !== node.id) return false;
+            return !this.edges.some(e => e.source === n.id || e.target === n.id);
+        }).map(n => n.id);
+        this.edges.filter(e => orphanIds.includes(e.source) || orphanIds.includes(e.target)).forEach(removeEdgeDom);
+        this.edges = this.edges.filter(e => !orphanIds.includes(e.source) && !orphanIds.includes(e.target));
+        this.nodes = this.nodes.filter(n => !orphanIds.includes(n.id));
+        orphanIds.forEach(id => { const el = document.getElementById(id); if (el) el.remove(); });
+
+        node.data.actions = Array.isArray(current.actions) ? current.actions : [];
+        node.data.altText = current.altText || node.data.altText;
+        node.data.title = current.altText || node.data.title;
+        node.data.baseSize = current.baseSize || node.data.baseSize;
+        node.data.isExpanded = false;
+        const el = document.getElementById(node.id);
+        if (el) { el.remove(); this.renderNode(node); }
+
+        await this.expandImagemapButtons(node);
+        this.updateMinimap();
+        this.saveToLocalStorage();
+        if (this.selectedNode === node.id) this.showNodeProperties(node.id);
+        this.showImagemapDrift(node, { changed: false });
+        toast.success('已照目前儲存的內容重新畫出區域');
     }
 
     /**
