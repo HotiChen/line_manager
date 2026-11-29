@@ -163,8 +163,7 @@ export async function pageInit(pageData) {
             CanvasHelper.init(canvas, ctx, 1, imagePreview);
             CanvasHelper.redrawCanvasWithAreas(areas);
             updateTable && updateTable();
-
-            // 是不是這邊要把 mouse event 加入?
+            attachCanvasInteractions(canvas);
           } catch (e) {
             console.error("⚠️ 畫布載入失敗：", e);
           }
@@ -197,6 +196,115 @@ export async function pageInit(pageData) {
   let imageLoaded = false;
   let areas = [];
   let previewBox = null;
+
+  // canvas 上的互動：拖曳畫新框、點既有框開編輯視窗。
+  // 兩條路都要掛 —— 剛上傳圖片建立新的，以及從清單載入既有的圖文訊息。
+  // 先前只掛在上傳那條，所以載入既有的之後畫布完全沒有反應。
+  function attachCanvasInteractions(canvas) {
+    if (!canvas || canvas.dataset.interactionsBound) return;
+    canvas.dataset.interactionsBound = "1";
+    // --- Setup drawing listeners ---
+    let isDrawing = false;
+    let startX = 0;
+    let startY = 0;
+    // 拖動小於這個距離（圖片座標的像素）就當成「點一下」，不是在畫新框
+    const CLICK_SLOP = 4;
+
+    canvas.addEventListener("mousedown", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width;
+      const scaleY = canvas.height / rect.height;
+      startX = Math.floor((e.clientX - rect.left) * scaleX);
+      startY = Math.floor((e.clientY - rect.top) * scaleY);
+      isDrawing = true;
+    });
+
+    canvas.addEventListener("mousemove", (e) => {
+      if (!isDrawing) {
+        // 滑過既有區塊時給手指游標，讓「可以點」看得出來
+        const r = canvas.getBoundingClientRect();
+        const hx = Math.floor((e.clientX - r.left) * (canvas.width / r.width));
+        const hy = Math.floor((e.clientY - r.top) * (canvas.height / r.height));
+        canvas.style.cursor = CanvasHelper.findAreaAt(areas, hx, hy) >= 0 ? "pointer" : "crosshair";
+        return;
+      }
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width;
+      const scaleY = canvas.height / rect.height;
+      const currentX = Math.floor((e.clientX - rect.left) * scaleX);
+      const currentY = Math.floor((e.clientY - rect.top) * scaleY);
+      const width = currentX - startX;
+      const height = currentY - startY;
+      previewBox = { area: { x: startX, y: startY, width, height }, type: "message", data: "預設文字" };
+      try {
+        CanvasHelper.redrawCanvasWithAreas([...areas, previewBox]);
+      } catch (e) {
+        console.error("[CanvasHelper] ❌ redrawCanvasWithAreas(mousemove) 發生錯誤：", e);
+      }
+    });
+
+    canvas.addEventListener("mouseup", (e) => {
+      if (!isDrawing) return;
+      isDrawing = false;
+
+      // 幾乎沒有拖動 = 單純點一下：區塊是畫在 canvas 上的像素，點不到，
+      // 所以自己算點在哪一格，有中就直接開那一格的編輯視窗（和表格的 ✏️ 同一個）。
+      const dragged = previewBox
+        && (Math.abs(previewBox.area.width) > CLICK_SLOP || Math.abs(previewBox.area.height) > CLICK_SLOP);
+      if (!dragged) {
+        previewBox = null;
+        const hit = CanvasHelper.findAreaAt(areas, startX, startY);
+        try {
+          CanvasHelper.redrawCanvasWithAreas(areas);
+        } catch (err) {
+          console.error("[CanvasHelper] ❌ redrawCanvasWithAreas(click) 發生錯誤：", err);
+        }
+        if (hit >= 0) window.editArea(hit);
+        return;
+      }
+
+      if (previewBox && previewBox.area.width !== 0 && previewBox.area.height !== 0) {
+        const { x, y, width, height } = previewBox.area;
+        const normalizedBox = {
+          area: { x: width < 0 ? x + width : x, y: height < 0 ? y + height : y, width: Math.abs(width), height: Math.abs(height) },
+          type: previewBox.type,
+          data: previewBox.text
+        };
+        const isOverlap = areas.some((a) => {
+          const r1 = a.area; const r2 = normalizedBox.area;
+          return r1.x < r2.x + r2.width && r1.x + r1.width > r2.x && r1.y < r2.y + r2.height && r1.y + r1.height > r2.y;
+        });
+        if (isOverlap) {
+          alert("新框框與既有區塊重疊，已取消新增。");
+        } else {
+          areas.push(normalizedBox);
+          updateTable();
+          const editModal = new bootstrap.Modal(document.getElementById("edit-modal"));
+          editModal.show();
+        }
+      }
+      previewBox = null;
+      try {
+        CanvasHelper.redrawCanvasWithAreas(areas);
+      } catch (e) {
+        console.error("[CanvasHelper] ❌ redrawCanvasWithAreas(mouseup) 發生錯誤：", e);
+      }
+    });
+
+    canvas.addEventListener("mouseleave", () => {
+      if (isDrawing) { // Only redraw if the user was in the middle of drawing
+        isDrawing = false;
+        previewBox = null;
+        try {
+          CanvasHelper.redrawCanvasWithAreas(areas);
+        } catch (e) {
+          console.error("[CanvasHelper] ❌ redrawCanvasWithAreas(mouseleave) 發生錯誤：", e);
+        }
+      }
+    });
+
+  }
+
 
   // 監聽圖片上傳
   imageInput?.addEventListener("change", async (e) => {
@@ -480,105 +588,7 @@ export async function pageInit(pageData) {
       return;
     }
 
-    // --- Setup drawing listeners ---
-    let isDrawing = false;
-    let startX = 0;
-    let startY = 0;
-    // 拖動小於這個距離（圖片座標的像素）就當成「點一下」，不是在畫新框
-    const CLICK_SLOP = 4;
-
-    canvas.addEventListener("mousedown", (e) => {
-      const rect = canvas.getBoundingClientRect();
-      const scaleX = canvas.width / rect.width;
-      const scaleY = canvas.height / rect.height;
-      startX = Math.floor((e.clientX - rect.left) * scaleX);
-      startY = Math.floor((e.clientY - rect.top) * scaleY);
-      isDrawing = true;
-    });
-
-    canvas.addEventListener("mousemove", (e) => {
-      if (!isDrawing) {
-        // 滑過既有區塊時給手指游標，讓「可以點」看得出來
-        const r = canvas.getBoundingClientRect();
-        const hx = Math.floor((e.clientX - r.left) * (canvas.width / r.width));
-        const hy = Math.floor((e.clientY - r.top) * (canvas.height / r.height));
-        canvas.style.cursor = CanvasHelper.findAreaAt(areas, hx, hy) >= 0 ? "pointer" : "crosshair";
-        return;
-      }
-      const rect = canvas.getBoundingClientRect();
-      const scaleX = canvas.width / rect.width;
-      const scaleY = canvas.height / rect.height;
-      const currentX = Math.floor((e.clientX - rect.left) * scaleX);
-      const currentY = Math.floor((e.clientY - rect.top) * scaleY);
-      const width = currentX - startX;
-      const height = currentY - startY;
-      previewBox = { area: { x: startX, y: startY, width, height }, type: "message", data: "預設文字" };
-      try {
-        CanvasHelper.redrawCanvasWithAreas([...areas, previewBox]);
-      } catch (e) {
-        console.error("[CanvasHelper] ❌ redrawCanvasWithAreas(mousemove) 發生錯誤：", e);
-      }
-    });
-
-    canvas.addEventListener("mouseup", (e) => {
-      if (!isDrawing) return;
-      isDrawing = false;
-
-      // 幾乎沒有拖動 = 單純點一下：區塊是畫在 canvas 上的像素，點不到，
-      // 所以自己算點在哪一格，有中就直接開那一格的編輯視窗（和表格的 ✏️ 同一個）。
-      const dragged = previewBox
-        && (Math.abs(previewBox.area.width) > CLICK_SLOP || Math.abs(previewBox.area.height) > CLICK_SLOP);
-      if (!dragged) {
-        previewBox = null;
-        const hit = CanvasHelper.findAreaAt(areas, startX, startY);
-        try {
-          CanvasHelper.redrawCanvasWithAreas(areas);
-        } catch (err) {
-          console.error("[CanvasHelper] ❌ redrawCanvasWithAreas(click) 發生錯誤：", err);
-        }
-        if (hit >= 0) window.editArea(hit);
-        return;
-      }
-
-      if (previewBox && previewBox.area.width !== 0 && previewBox.area.height !== 0) {
-        const { x, y, width, height } = previewBox.area;
-        const normalizedBox = {
-          area: { x: width < 0 ? x + width : x, y: height < 0 ? y + height : y, width: Math.abs(width), height: Math.abs(height) },
-          type: previewBox.type,
-          data: previewBox.text
-        };
-        const isOverlap = areas.some((a) => {
-          const r1 = a.area; const r2 = normalizedBox.area;
-          return r1.x < r2.x + r2.width && r1.x + r1.width > r2.x && r1.y < r2.y + r2.height && r1.y + r1.height > r2.y;
-        });
-        if (isOverlap) {
-          alert("新框框與既有區塊重疊，已取消新增。");
-        } else {
-          areas.push(normalizedBox);
-          updateTable();
-          const editModal = new bootstrap.Modal(document.getElementById("edit-modal"));
-          editModal.show();
-        }
-      }
-      previewBox = null;
-      try {
-        CanvasHelper.redrawCanvasWithAreas(areas);
-      } catch (e) {
-        console.error("[CanvasHelper] ❌ redrawCanvasWithAreas(mouseup) 發生錯誤：", e);
-      }
-    });
-
-    canvas.addEventListener("mouseleave", () => {
-      if (isDrawing) { // Only redraw if the user was in the middle of drawing
-        isDrawing = false;
-        previewBox = null;
-        try {
-          CanvasHelper.redrawCanvasWithAreas(areas);
-        } catch (e) {
-          console.error("[CanvasHelper] ❌ redrawCanvasWithAreas(mouseleave) 發生錯誤：", e);
-        }
-      }
-    });
+    attachCanvasInteractions(canvas);
 
     // --- Finalize UI ---
     document.getElementById("menu-name").value = name;
