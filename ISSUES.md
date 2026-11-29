@@ -551,6 +551,39 @@ if (validIds.length !== ids.length) {
 
 ---
 
+### FEAT-012 — 圖片搬到 LM 自己的 R2（收掉兩支 repo 外的 worker）
+
+**狀態**: 🔴 待處理（Tim 2026-11-29 決定要做）
+**風險**: 中（動到已經發出去的訊息所依賴的圖片網址；上傳要鑑權）
+**相關**: SEC-008（上傳端點沒有認證）
+
+**為什麼**
+LINE 的素材是管道側的東西，本來就該住在 LM。現在圖片這件事靠兩支不在這個 repo 的 worker 撐著：
+`uploadimage2wordpress`（寫進 `imhoti.tw` 的 WordPress 媒體庫）、`pinti-line-imagemap-url-redirect`
+（湊出 imagemap 要的 `baseUrl/<尺寸>` 網址，見 [`worker_src/lib/line_client.js:84`](worker_src/lib/line_client.js)）。
+後者的存在就是癥狀：WordPress 給不了 LINE 要的那種網址。換成 R2 之後上傳可以吃現有的 `withAuth`、
+網址永遠不會變（WordPress 改版或刪檔不再讓已發出的訊息破圖）、尺寸尾碼在 worker 裡處理，
+而且 R2 沒有流量出口費 —— 圖片正是會被 LINE 大量重複抓的東西。
+
+**要做的**
+- `wrangler.jsonc` 加 R2 binding，dev 與 prod 各一個 bucket（比照 D1 的作法，`test_wrangler_config` 要擋住兩邊指同一個）。
+- 上傳：LM 自己的 handler，走 `withAuth`；限制大小與 MIME（只收 jpeg／png），檔名由伺服器產生（不信任前端），key 帶 botId。
+- 公開讀取：一條只收 GET 的路由，回正確的 `Content-Type` 與長快取；**同一支處理 imagemap 的 `<key>/<尺寸>`**，
+  讓 `pinti-line-imagemap-url-redirect` 可以退休。
+- 前端 `uploadImage`（[`helper/message.helper.js:251`](helper/message.helper.js)）改打自己家，不再直接 POST 外部 worker。
+- 舊圖**不搬**：WordPress 上的網址繼續有效，只有新上傳進 R2。真要統一再另開工單寫一次性搬運。
+
+**要 Tim 先做的**
+在 Cloudflare 建兩個 R2 bucket（prod／dev），把名字給我填進 `wrangler.jsonc`。
+
+**驗收**
+- 後台上傳一張圖 → 網址是 LM 自己的網域 → LINE 收得到圖。
+- 未登入打上傳端點 → 401（SEC-008 關掉）。
+- imagemap 用新網址送出 → 圖正常顯示，而且 `line_client.js` 不再改寫成那支 redirect worker。
+- 既有訊息裡的 WordPress 舊網址照常顯示。
+
+---
+
 ## 優先執行順序
 
 ```
@@ -565,4 +598,7 @@ if (validIds.length !== ids.length) {
 
 功能開發（依業務優先度排）:
   FEAT-003（確認執行引擎）→ FEAT-002 → FEAT-001 → FEAT-005 → FEAT-004 → FEAT-006
+
+排進來（Tim 2026-11-29）:
+  FEAT-012（圖片搬 R2，一併關掉 SEC-008）→ FEAT-011（等產品回覆的「…」動畫）
 ```
