@@ -96,7 +96,10 @@
 | A5 未綁定的「我的相片」 | **畫面過**：`https://imhoti.tw/studio/mine.html#e=bind` 顯示「請先在 LINE 完成綁定」。**完整導向還沒測**（要一個沒綁過的 LINE 帳號按 Rich Menu 的「我的相片」，驗 302 到 `#e=bind`） |
 | A4 VIP 分眾 | **過**。LM 建 `ip:vip` 規則 → IP 客人卡勾 VIP → `PUT /contacts/{ref}/segment` → 手機上 Rich Menu 換成 VIP 選單；取消勾選會回到預設 |
 | 電腦版看不到回覆 | 不是 bug，是同步時間差，後來正常 |
-| 產品回覆的版面 | 太擠。`buildFlexMessage` 改了（`780411d`）：標題下加分隔線、內文按行拆成獨立 text、留白統一、按鈕改 LINE 綠。**要本機 `npm run deploy` 才會上線** |
+| 產品回覆的版面 | 太擠。`buildFlexMessage` 改了（`780411d`）：標題下加分隔線、內文按行拆成獨立 text、留白統一、按鈕改 LINE 綠 |
+| Quick Reply／Flex 的「產品功能」下拉 | **做了**（`b6de22c`）。共用邏輯在 `helper/product_action.js`；存進去的是一般的 postback／uri action，重開編輯器時反查認回來。目錄空的時候選項自動隱藏 |
+| Imagemap 不能放 postback | **既有問題，已修**（`ca4667f`）。LINE 的 imagemap 只接受 uri／message／clipboard，後台卻讓人選「訊息回傳」，送出時整則訊息會被 LINE 拒收（客人什麼都收不到）。現在後台不再提供；舊資料會顯示「訊息回傳（LINE 不支援，請改選）」不被默默換掉；`normalizeImagemapActions` 送出前濾掉不合法的 action，壞一格不再拖垮整則 |
+| 2026-11-29 深夜部署 | Tim 本機 `npm run deploy`。驗證：七個前端檔 md5 與本機一致、`X-User-Id` 自報身分回 401、`/lm` 回 301、`richmenu-catalog` 回 401（不是 404）。三個新畫面（Quick Reply／Flex 的產品功能下拉、Imagemap 只剩三種動作）Tim 實測都過 |
 
 ### Flow Designer 已知小尾巴（未排程）
 - 節點用 `+` `-` 縮放後線可能對不準（`transform: scale`，`edgeEndpoints` 用 `offsetWidth/Height` 沒乘縮放）。
