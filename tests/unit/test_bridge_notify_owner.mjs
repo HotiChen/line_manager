@@ -19,6 +19,7 @@ import { LINK_SCOPES } from '../../worker_src/bridge/scopes.js';
 
 const ORIGIN = 'https://worker.example.com';
 const OWNER = 'Uowner0000000000000000000000001';
+const PUSH = 'Upush000000000000000000000000001'; // OA 給的 userId（LM-5D 認領的收件人），與 OWNER 的登入 id 不同
 const BOT = 'Ubbbbbbbbbbbbbbbbbbbbbbbbbbbbbb01';
 const LNK_A = 'lnk_aaaaaaaaaaaaaaaa';
 const LNK_B = 'lnk_bbbbbbbbbbbbbbbb';
@@ -69,8 +70,7 @@ beforeEach(async () => {
     installLine();
     await kv.put(BotKeys.owner(BOT), OWNER);
     await kv.put(`access_tokens_${OWNER}`, JSON.stringify({ main: { token: LINE_TOKEN, destination: BOT } }));
-    // owner 是「經這個 OA 的 webhook 互動過」的會員（有 botIds）→ 可以推
-    await kv.put(BotKeys.member(BOT, OWNER), JSON.stringify({ memberId: OWNER, tags: [], botIds: [BOT] }));
+    await kv.put(BotKeys.ownerPush(BOT), JSON.stringify({ lineUserId: PUSH, ownerId: OWNER, setAt: 1 })); // LM-5D：owner 已用通知碼認領
     await seedLink(d1.db, { linkId: LNK_A, productId: PRD_A, botId: BOT, key: KEY_A, scopes: SCOPES });
     await d1.db.prepare('UPDATE products SET url_domains = ?2 WHERE product_id = ?1').bind(PRD_A, JSON.stringify(['picker.example.com'])).run();
     await seedLink(d1.db, { linkId: LNK_B, productId: PRD_B, botId: BOT, key: KEY_NOSCOPE, scopes: ['link:manage', 'messages:send'] });
@@ -153,7 +153,7 @@ describe('送出', () => {
         assert.deepEqual(Object.keys(r.body).sort(), ['sent_at', 'status']);
         assert.equal(line.pushCalls.length, 1);
         const call0 = line.pushCalls[0];
-        assert.equal(call0.body.to, OWNER);
+        assert.equal(call0.body.to, PUSH, '推給 OA 認領的 id，不是 owner 的登入 id');
         assert.equal(call0.body.messages.length, 1);
         assert.equal(call0.body.messages[0].type, 'flex');
         assert.equal(call0.body.messages[0].altText, TITLE);
@@ -193,8 +193,8 @@ describe('送出', () => {
 });
 
 describe('收件人（owner）安全', () => {
-    it('owner 沒有經這個 OA 互動過（沒有會員紀錄）→ 409 OWNER_NOT_REACHABLE，不推', async () => {
-        await kv.delete(BotKeys.member(BOT, OWNER));
+    it('owner 還沒用通知碼認領收件人 → 409 OWNER_NOT_REACHABLE，不推', async () => {
+        await kv.delete(BotKeys.ownerPush(BOT));
         const r = await notify();
         assert.equal(r.res.status, 409);
         assert.equal(errCode(r), 'OWNER_NOT_REACHABLE');
@@ -202,8 +202,8 @@ describe('收件人（owner）安全', () => {
         assert.equal(line.pushCalls.length, 0);
     });
 
-    it('手動寫入的會員（沒有 botIds，可能是別的 Provider 的 id）不算', async () => {
-        await kv.put(BotKeys.member(BOT, OWNER), JSON.stringify({ memberId: OWNER, tags: [] }));
+    it('認領之後 owner 換人 → 舊收件人不算（不會推給前任）', async () => {
+        await kv.put(BotKeys.owner(BOT), 'Unewowner00000000000000000000001');
         const r = await notify();
         assert.equal(r.res.status, 409);
         assert.equal(errCode(r), 'OWNER_NOT_REACHABLE');
@@ -277,18 +277,18 @@ describe('不外洩', () => {
     it('回應、audit、log 都不含 owner 的 LINE userId、標題、內文、token', async () => {
         await notify();
         await notify({ title: '' });
-        await kv.delete(BotKeys.member(BOT, OWNER));
+        await kv.delete(BotKeys.ownerPush(BOT));
         await notify();
         const rows = JSON.stringify(await auditRows());
         const everything = [...seen, rows, ...logs].join('\n');
-        for (const secret of [OWNER, TITLE, BODY, LINE_TOKEN, 'TITLEMARK', 'BODYMARK']) {
+        for (const secret of [OWNER, PUSH, TITLE, BODY, LINE_TOKEN, 'TITLEMARK', 'BODYMARK']) {
             assert.ok(!everything.includes(secret), `不應出現 ${secret}`);
         }
     });
 
     it('audit 記一筆 owner_notified（成功）與 owner_notify_failed（失敗），只有白名單欄位', async () => {
         await notify();
-        await kv.delete(BotKeys.member(BOT, OWNER));
+        await kv.delete(BotKeys.ownerPush(BOT));
         await notify();
         const rows = await auditRows();
         const actions = rows.map((r) => r.action);

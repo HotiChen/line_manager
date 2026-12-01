@@ -28,6 +28,8 @@ import { tryConsumeBindCode, markBlocked, restoreFollow } from '../bridge/bindin
 import { forwardPostback } from '../bridge/events.js';
 // LM-5C「聯絡攝影師」：lm:contact 的通知側。產品不參與，不受 BRIDGE_ENABLED 影響；放在 bridge/ 只為共用訊息範本與額度對帳
 import { buildCustomerReply, notifyOwnerOfContact } from '../bridge/owner_contact.js';
+// LM-5D：「通知攝影師」的收件人由 OA 認人（owner 傳一次性碼給 OA）
+import { tryClaimOwnerPush } from './owner_push.js';
 
 /**
  * 把 botId 併進會員的 botIds。
@@ -265,6 +267,23 @@ export async function handleMessageEvent(event, env, userId, accessToken, ctx, b
             } catch (error) {
                 // 綁定已完成；確認訊息送不出去不該讓 webhook 失敗
                 logger.error('BIND', `綁定確認回覆發送失敗: ${error.message}`);
+            }
+            return;
+        }
+
+        // LM-5D：owner 把後台產生的通知碼（LMN-…）傳給 OA → 記下這個 OA 給他的 userId，當作「通知攝影師」的收件人。
+        // 不像通知碼的文字零 KV 讀取；像通知碼就一定回覆（成功或無效）並結束，不跑關鍵字、不進訊息 log。
+        let claim = { handled: false };
+        try {
+            claim = await tryClaimOwnerPush(env, { botId, lineUserId, text: event.message.text });
+        } catch (err) {
+            logger.error('OWNER_PUSH', `通知碼處理失敗: ${err && err.message}`);
+        }
+        if (claim.handled) {
+            try {
+                await replyWithRetry(event.replyToken, [{ type: 'text', text: claim.replyText }], accessToken);
+            } catch (error) {
+                logger.error('OWNER_PUSH', `通知碼回覆發送失敗: ${error.message}`);
             }
             return;
         }

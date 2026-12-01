@@ -945,7 +945,7 @@ describe('POST /bridge/v1/notify-owner', () => {
             linkId: 'lnk_oooooooooooooooo', productId: 'prd_oooooooooooo', botId: BOT, key: KEY_O, scopes: ['link:manage', 'owner:notify'],
         });
         await setDomains('prd_oooooooooooo', ['picker.example.com']);
-        await kv.put(BotKeys.member(BOT, OWNER), JSON.stringify({ memberId: OWNER, botIds: [BOT] }));
+        await kv.put(BotKeys.ownerPush(BOT), JSON.stringify({ lineUserId: 'Upush000000000000000000000000001', ownerId: OWNER, setAt: 1 })); // LM-5D：owner 已用通知碼認領
     });
 
     sharedFailures('POST /notify-owner', (key, e) => ping({}, { key, e }), 'owner:notify');
@@ -970,8 +970,8 @@ describe('POST /bridge/v1/notify-owner', () => {
         assert.equal(line.pushCalls.length, 0);
     });
 
-    it('409 OWNER_NOT_REACHABLE（owner 沒有經這個官方帳號互動過）', async () => {
-        await kv.delete(BotKeys.member(BOT, OWNER));
+    it('409 OWNER_NOT_REACHABLE（owner 還沒用通知碼認領收件人）', async () => {
+        await kv.delete(BotKeys.ownerPush(BOT));
         expectErr(await ping(), 409, 'OWNER_NOT_REACHABLE', false);
         assert.equal(line.pushCalls.length, 0);
     });

@@ -12,6 +12,7 @@ import * as routeMember from "./handler/member.js";
 import * as imageHandler from "./handler/image_msg.js";
 import * as QuickReplyHandler from "./handler/quick_reply.js";
 import * as TeamHandler from "./handler/team.js";
+import * as OwnerPushHandler from "./handler/owner_push.js";
 import * as BotHandler from "./handler/bot.js";
 import * as MigrationHandler from "./migration/migrate.js";
 import { openBotStore } from "./lib/bot_store.js";
@@ -186,6 +187,7 @@ export default {
     if (pathname.startsWith("/tag")) return TagHandler.route(request, env, userId, pathname);
     if (pathname.startsWith("/member")) return routeMember.route(request, env, userId, pathname, url);
     if (pathname.startsWith("/image")) return imageHandler.route(request, env, userId, pathname, url);
+    if (pathname.startsWith("/team/owner-notify")) return OwnerPushHandler.route(request, env, userId, pathname);
     if (pathname.startsWith("/team")) return TeamHandler.route(request, env, userId, pathname);
     if (pathname.startsWith("/user/bot")) return BotHandler.route(request, env, userId, pathname);
     if (pathname.startsWith("/flow")) return FlowHandler.route(request, env, userId, pathname);

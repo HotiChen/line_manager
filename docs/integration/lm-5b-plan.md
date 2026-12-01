@@ -1,6 +1,12 @@
 # LM-5B：產品通知攝影師（owner notify）
 
-- 狀態：**已實作（`worker_src/bridge/owner_notify.js`，尚未部署）**，2026-11-29。實作與下方草案的差異：收件人以「owner 必須是經該 OA webhook 互動過的會員」判定（`lm_service.getOwnerPushTarget`），不依賴好友狀態 API；請求本文是 `{title, body, action?}`（沒有 `event_type`）；預算為每小時 10 則、每日 50 則（`BRIDGE_OWNER_DAILY_CAP`）；新增錯誤碼 `OWNER_NOT_REACHABLE`；沒有冪等紀錄，有帶 `Idempotency-Key` 時轉成 LINE 重試鍵
+- **LM-5D（2026-12-01）收件人改由 OA 認人**：下一行「owner 必須是經該 OA webhook 互動過的會員」的做法在實機上永遠送不到 ——
+  owner 的 id 來自 LM 後台的 LINE Login（channel `1653928585`，在 LM 自己的 Provider），OA 收到的 userId 屬於 OA 的 Provider，
+  LINE 的 userId 依 Provider 而不同，兩者不會相等（實測 `OWNER_NOT_REACHABLE`）。改成：owner 在「系統整合 → 接收通知的 LINE」產生
+  一次性碼（`LMN-XXXX-XXXX-XXXX`，15 分鐘、單次、每個 OA 一組、KV 只存雜湊）→ 用手機 LINE 傳給這個 OA → webhook 記下 OA 給的
+  userId（`bot:{botId}:owner_push`）。認領時的 owner 換人即失效。程式：`worker_src/lib/owner_push.js`、`handler/owner_push.js`
+  （`GET|DELETE /team/owner-notify`、`POST /team/owner-notify/code`，只有 owner 本人）。5C「聯絡攝影師」同一個收件人。沒有 D1 遷移。
+- 狀態：**已實作（`worker_src/bridge/owner_notify.js`）**，2026-11-29；2026-12-01 部署。實作與下方草案的差異：收件人以「owner 必須是經該 OA webhook 互動過的會員」判定（`lm_service.getOwnerPushTarget`），不依賴好友狀態 API；請求本文是 `{title, body, action?}`（沒有 `event_type`）；預算為每小時 10 則、每日 50 則（`BRIDGE_OWNER_DAILY_CAP`）；新增錯誤碼 `OWNER_NOT_REACHABLE`；沒有冪等紀錄，有帶 `Idempotency-Key` 時轉成 LINE 重試鍵
 - 相關：`adr-001-lm-product-boundary.md`、`bridge-v1.yaml`
 
 ## 1. 問題

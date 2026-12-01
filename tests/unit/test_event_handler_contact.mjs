@@ -17,6 +17,7 @@ import { handlePostbackEvent } from '../../worker_src/lib/event_handler.js';
 import { CONTACT_TEXT } from '../../worker_src/bridge/owner_contact.js';
 
 const OWNER = 'Uowner0000000000000000000000001';
+const PUSH = 'Upush000000000000000000000000001'; // OA 給的 userId（LM-5D 認領的收件人），與 OWNER 的登入 id 不同
 const BOT = 'Ubbbbbbbbbbbbbbbbbbbbbbbbbbbbbb01';
 const USER = 'Umember000000000000000000000001';
 const PUSH_URL = 'https://api.line.me/v2/bot/message/push';
@@ -53,7 +54,7 @@ beforeEach(async () => {
         throw new Error(`unexpected fetch ${u}`);
     };
     await kv.put(BotKeys.owner(BOT), OWNER);
-    await kv.put(BotKeys.member(BOT, OWNER), JSON.stringify({ memberId: OWNER, tags: [], botIds: [BOT] }));
+    await kv.put(BotKeys.ownerPush(BOT), JSON.stringify({ lineUserId: PUSH, ownerId: OWNER, setAt: 1 })); // LM-5D：owner 已用通知碼認領
 });
 afterEach(() => {
     for (const m of consoleMethods) console[m] = originalConsole[m];
@@ -102,7 +103,7 @@ describe('lm:contact — 攝影師那側', () => {
     it('推一則「客人想聯絡你」，附指向這位客人聊天室的「開啟聊天」按鈕', async () => {
         await press();
         assert.equal(pushes.length, 1);
-        assert.equal(pushes[0].to, OWNER);
+        assert.equal(pushes[0].to, PUSH);
         const msg = pushes[0].messages[0];
         assert.equal(msg.altText, CONTACT_TEXT.ownerTitle);
         assert.ok(JSON.stringify(msg).includes('王小明 在 LINE 按了「聯絡攝影師」，請回覆他。'));
@@ -137,7 +138,7 @@ describe('lm:contact — 節流（驗收條件）', () => {
 
 describe('lm:contact — 攝影師收不到時只記錄，不影響客人', () => {
     const cases = [
-        ['攝影師沒有經這個 OA 互動過（未加好友）', async () => { await kv.put(BotKeys.member(BOT, OWNER), JSON.stringify({ memberId: OWNER, tags: [] })); }],
+        ['攝影師還沒設定接收通知的 LINE（沒有認領）', async () => { await kv.delete(BotKeys.ownerPush(BOT)); }],
         ['沒有設定 owner', async () => { await kv.delete(BotKeys.owner(BOT)); }],
         ['攝影師封鎖了官方帳號（403）', async () => { line.push = () => new Response('{}', { status: 403 }); }],
         ['月額度用盡（429）', async () => { line.push = () => new Response(JSON.stringify({ message: 'You have reached your monthly limit.' }), { status: 429 }); }],

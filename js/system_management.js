@@ -331,6 +331,90 @@ async function renderFallbackEditor(link, editor) {
   );
 }
 
+// ── 接收通知的 LINE（LM-5D）──
+// owner 產生一次性碼 → 用手機 LINE 傳給這個官方帳號 → LM 記下「這個官方帳號看到的你」。
+// 碼只在產生當下顯示，不存任何地方。這個區塊自成一體：任何失敗只影響這裡。
+
+function showOwnerPushNotice(message) {
+  const el = byId('owner-push-notice');
+  if (!el) return;
+  el.textContent = message || '';
+  el.classList.toggle('d-none', !message);
+}
+
+function describeOwnerPushError(status) {
+  if (status === 403) return '只有官方帳號的擁有者可以設定接收通知的 LINE。';
+  if (status === 401) return '登入已過期，請重新登入。';
+  if (status === 0) return '連不上伺服器，請稍後再試。';
+  return '暫時無法讀取設定，請稍後再試。';
+}
+
+async function loadOwnerPush() {
+  const body = byId('owner-push-body');
+  if (!body) return;
+  showOwnerPushNotice('');
+  if (!botId) {
+    body.replaceChildren();
+    return showOwnerPushNotice('無法確認目前的專案，暫時無法設定。');
+  }
+  const res = await call('GET', '/team/owner-notify', null, { 'X-Bot-Id': botId });
+  if (!res.ok) {
+    body.replaceChildren();
+    return showOwnerPushNotice(describeOwnerPushError(res.status));
+  }
+  renderOwnerPush(body, res.data || {}, null);
+}
+
+function renderOwnerPush(body, status, issued) {
+  const badge = status.configured
+    ? h('span', { class: 'badge bg-success', text: '已設定' })
+    : h('span', { class: 'badge bg-secondary', text: '尚未設定' });
+  const since = status.configured && status.set_at
+    ? h('span', { class: 'small text-muted ms-2', text: `設定於 ${formatIsoTime(status.set_at)}` })
+    : null;
+
+  const codeBox = issued
+    ? h('div', { class: 'mt-3 border-top pt-3' },
+        h('div', { class: 'fw-semibold small mb-2', text: '用你的手機 LINE，把這組碼傳給這個官方帳號：' }),
+        h('div', { class: 'd-flex align-items-center gap-2 mb-2' },
+          h('code', { class: 'fs-5', text: issued.code }),
+          h('button', { type: 'button', class: 'btn btn-sm btn-outline-secondary', text: '複製', onclick: () => copyText(issued.code, '已複製') })),
+        h('p', { class: 'small text-muted mb-2', text: `${formatIsoTime(issued.expires_at)} 前有效，只能用一次。官方帳號回「已設定完成」後，按「重新檢查」。` }),
+        h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: '重新檢查', onclick: () => loadOwnerPush() }))
+    : null;
+
+  body.replaceChildren(
+    h('div', { class: 'card shadow-sm border-0' }, h('div', { class: 'card-body' },
+      h('div', { class: 'mb-3' }, badge, since),
+      h('button', {
+        type: 'button', class: 'btn btn-sm btn-primary me-2', text: status.configured ? '換一個 LINE 接收' : '產生設定碼',
+        onclick: async (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          const r = await call('POST', '/team/owner-notify/code', null, { 'X-Bot-Id': botId });
+          btn.disabled = false;
+          if (!r.ok || !r.data || typeof r.data.code !== 'string') return toast.error(describeOwnerPushError(r.status));
+          renderOwnerPush(body, status, r.data);
+        },
+      }),
+      status.configured
+        ? h('button', {
+            type: 'button', class: 'btn btn-sm btn-outline-danger', text: '停止接收',
+            onclick: async () => {
+              const ok = await showConfirm({ title: '停止接收通知', message: '停止後，客人選片完成、按「聯絡攝影師」時，你的 LINE 不會再收到通知。確定嗎？' });
+              if (!ok) return;
+              const r = await call('DELETE', '/team/owner-notify', null, { 'X-Bot-Id': botId });
+              if (!r.ok) return toast.error(describeOwnerPushError(r.status));
+              toast.success('已停止接收');
+              loadOwnerPush();
+            },
+          })
+        : null,
+      codeBox
+    ))
+  );
+}
+
 // ── LINE 身分（LM-4C）──
 // 填 LINE Login channel → LM 自動建立 LIFF → 用手機開「驗證連結」確認和這個官方帳號同一個 Provider。
 // 這個區塊自成一體：任何失敗只影響這裡。
@@ -584,5 +668,6 @@ export async function pageInit() {
   await loadSystems();
   // 連結區塊自成一體：不 await —— 它慢或失敗都不該拖住全頁的載入遮罩與上面的系統列表（loadLinks 自己吞掉所有錯誤）
   loadLinks();
+  loadOwnerPush();
   loadIdentity();
 }

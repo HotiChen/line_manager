@@ -70,6 +70,17 @@
         </div>
     </section>
 
+    <!-- 接收通知的 LINE（LM-5D）：「選片完成」「聯絡攝影師」這類給攝影師本人的通知要推到哪個 LINE -->
+    <section class="mt-5" id="owner-push-section">
+        <h4 class="mb-1">接收通知的 LINE</h4>
+        <p class="text-muted small mb-3">
+            客人完成選片、按「聯絡攝影師」時，LM 會用這個官方帳號傳通知給你。請按下面的按鈕產生一組碼，
+            再用<strong>你自己的手機 LINE</strong> 把這組碼傳給這個官方帳號，就設定完成了。
+        </p>
+        <div class="alert alert-warning d-none" id="owner-push-notice" role="alert"></div>
+        <div id="owner-push-body"></div>
+    </section>
+
     <!-- LINE 身分（LM-4C）：讓客人按選單上的「我的相片」時，產品知道他是哪一位客戶 -->
     <section class="mt-5" id="identity-section">
         <h4 class="mb-1">LINE 身分（我的相片）</h4>

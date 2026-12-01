@@ -30,6 +30,7 @@ import {
 } from '../../worker_src/bridge/owner_contact.js';
 
 const OWNER = 'Uowner0000000000000000000000001';
+const PUSH = 'Upush000000000000000000000000001'; // OA 給的 userId（LM-5D 認領的收件人），與 OWNER 的登入 id 不同
 const BOT = 'Ubbbbbbbbbbbbbbbbbbbbbbbbbbbbbb01';
 const USER = 'Umember000000000000000000000001';
 const TOKEN = 'TOKEN_SECRET_VALUE_X';
@@ -65,7 +66,7 @@ beforeEach(async () => {
     installLine();
     await kv.put(BotKeys.owner(BOT), OWNER);
     // owner 是「經這個 OA 的 webhook 互動過」的會員（有 botIds）→ 可以推
-    await kv.put(BotKeys.member(BOT, OWNER), JSON.stringify({ memberId: OWNER, tags: [], botIds: [BOT] }));
+    await kv.put(BotKeys.ownerPush(BOT), JSON.stringify({ lineUserId: PUSH, ownerId: OWNER, setAt: 1 })); // LM-5D：owner 已用通知碼認領
 });
 afterEach(() => {
     for (const m of consoleMethods) console[m] = originalConsole[m];
@@ -176,7 +177,7 @@ describe('notifyOwnerOfContact — 正常送出', () => {
         const r = await notify();
         assert.equal(r.outcome, 'sent');
         assert.equal(line.pushCalls.length, 1);
-        assert.equal(line.pushCalls[0].to, OWNER);
+        assert.equal(line.pushCalls[0].to, PUSH);
         const dump = JSON.stringify(line.pushCalls[0]);
         assert.ok(dump.includes(`https://chat.line.biz/${BOT}/chat/${USER}`));
         assert.ok(dump.includes('王小明'));
@@ -278,8 +279,8 @@ describe('notifyOwnerOfContact — 節流', () => {
 });
 
 describe('notifyOwnerOfContact — 送不到攝影師時只記錄', () => {
-    it('owner 沒有經這個 OA 互動過 → owner_not_reachable，不打 LINE', async () => {
-        await kv.put(BotKeys.member(BOT, OWNER), JSON.stringify({ memberId: OWNER, tags: [] })); // 沒有 botIds
+    it('owner 還沒認領收件人 → owner_not_reachable，不打 LINE', async () => {
+        await kv.delete(BotKeys.ownerPush(BOT));
         const r = await notify();
         assert.equal(r.outcome, 'owner_not_reachable');
         assert.equal(line.pushCalls.length, 0);

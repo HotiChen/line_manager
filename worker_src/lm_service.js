@@ -19,6 +19,7 @@ import { rateLimitMiddleware } from "./middleware/rate_limiter.js";
 import { BotKeys, UserKeys } from "./lib/kv_schema.js";
 import { syncMemberRichMenu } from "./lib/segmented_richmenu_logic.js";
 import { encryptToken, decryptToken, isEncrypted } from "./lib/token_crypto.js";
+import { readOwnerPushTarget } from "./lib/owner_push.js";
 
 /** owner-only 路由用的權限包裝（原樣轉出 middleware/permission.js 的實作） */
 export { withPermission } from "./middleware/permission.js";
@@ -76,10 +77,10 @@ export async function hasWebhookMember(env, botId, lineUserId) {
 }
 
 /**
- * LM-5B：通知攝影師的收件人。回該 bot 的 owner 的 LINE userId，但只有在「確定這個 id 屬於該官方帳號」時才回：
- * owner 的 id 來自 LM 後台的 LINE Login（可能是別的 Provider 的 id，推過去會失敗或送錯人），
- * 所以要求他本人是經這個官方帳號 webhook 互動過的會員（hasWebhookMember）。
- * 沒有 owner、不是 webhook 會員、KV 壞掉一律回 null（呼叫端回 OWNER_NOT_REACHABLE，不推）。
+ * LM-5B／5C：通知攝影師的收件人（LM-5D 起改由 OA 認人，見 lib/owner_push.js）。
+ * owner 的登入 id 屬於 LM 登入 channel 的 Provider，推不到 OA；這裡只回 owner 用一次性碼
+ * 從這個 OA 認領過的 userId（與 OA 同 Provider），且認領時的 owner 仍是現在的 owner。
+ * 沒有認領、owner 換人、KV 壞掉一律回 null（呼叫端回 OWNER_NOT_REACHABLE，不推）。
  * 回傳值只在呼叫端 handler 內存活，不可進回應、稽核或 log。
  *
  * @param {Object} env
@@ -87,14 +88,7 @@ export async function hasWebhookMember(env, botId, lineUserId) {
  * @returns {Promise<string|null>}
  */
 export async function getOwnerPushTarget(env, botId) {
-  try {
-    const ownerId = await resolveOwner(env, botId);
-    if (!ownerId) return null;
-    return (await hasWebhookMember(env, botId, ownerId)) ? ownerId : null;
-  } catch (err) {
-    console.error("[lm_service] owner lookup failed:", err && err.message);
-    return null;
-  }
+  return readOwnerPushTarget(env, botId);
 }
 
 /**

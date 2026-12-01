@@ -527,7 +527,7 @@ paths:
         已上線（LM-5B；需 `BRIDGE_ENABLED=1`）。產品通知「這條連結所屬官方帳號的 owner」（客人要找你、選片完成等）。
         收件人由 LM 決定，產品不能指定，也拿不到 owner 的 LINE userId。
         只收純文字的 `title`、`body` 與一個按鈕，規則同 `/messages`（不可含 `http(s)://`、不可含控制字元、`action.url` 須在產品登記網域內，否則 `INVALID_URL_DOMAIN`）。
-        owner 必須是「經這個官方帳號的 webhook 互動過」的會員（例如加過好友並傳過訊息）；否則 `OWNER_NOT_REACHABLE`（409，不重試），也不會推給不確定的 id。LINE 回 403（owner 封鎖了官方帳號）同樣回 `OWNER_NOT_REACHABLE`。
+        收件人是 owner 在 LM 後台產生通知碼、用手機傳給這個官方帳號後認領的 LINE 帳號（LM-5D）；還沒認領、或認領後 owner 換人，回 `OWNER_NOT_REACHABLE`（409，不重試），也不會推給不確定的 id。LINE 回 403（owner 封鎖了官方帳號）同樣回 `OWNER_NOT_REACHABLE`。
         預算（D1 原子計數）：每連結每小時 10 則（`RATE_LIMITED` ＋ `Retry-After`）、每日 50 則（營運可調；用完回 `QUOTA_EXCEEDED`）。驗證不通過與沒送出的請求不吃預算。
         沒有冪等紀錄（至少一次）。有帶 `Idempotency-Key` 時會衍生成 LINE 的重試鍵，24 小時內 LINE 不重複投遞。
         每則訊息消耗 LINE 額度 1；OA 當月額度用盡回 `QUOTA_EXCEEDED`。
@@ -571,7 +571,7 @@ paths:
         '402': { $ref: '#/components/responses/QuotaExceeded' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409':
-          description: "OWNER_NOT_REACHABLE（owner 沒有經這個官方帳號互動過，或封鎖了它）"
+          description: "OWNER_NOT_REACHABLE（owner 還沒在 LM 設定接收通知的 LINE，或封鎖了官方帳號）"
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '413':
           description: "INVALID_REQUEST，本文過大（> 5000 字元）"

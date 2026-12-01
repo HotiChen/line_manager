@@ -61,7 +61,7 @@ https://chat.line.biz/<botId>/chat/<userId>
 |---|---|
 | `sent` | 已推給攝影師 |
 | `throttled_user` / `throttled_bot` | 被節流（客人照常收到回覆） |
-| `owner_not_reachable` | 沒有 owner，或 owner 不是「經這個 OA webhook 互動過」的會員（未加好友／未傳過訊息／不同 Provider） |
+| `owner_not_reachable` | 沒有 owner，或 owner 還沒在「系統整合 → 接收通知的 LINE」設定（LM-5D），或認領後 owner 換人 |
 | `quota_reserved` | 月額度剩餘要留給產品的通知 |
 | `no_token` | 拿不到 OA 的 access token |
 | `content_rejected` | 內容或連結驗證不過（理論上不會發生） |
@@ -74,6 +74,6 @@ https://chat.line.biz/<botId>/chat/<userId>
 1. **驗證聊天室連結格式**：在電腦瀏覽器登入 LINE 官方帳號管理後台（`chat.line.biz`），點進任一位好友的聊天室，看網址列。確認它真的是 `https://chat.line.biz/<一串 U… 的 id>/chat/<另一串 U… 的 id>`，而且第一段等於 LM 後台顯示的 botId（= webhook 的 destination）。
    - 若第一段其實是 basic ID（`@xxxxxxx`）或別的東西：改 `owner_contact.js` 的 `buildOwnerChatUrl` 一個函式即可（`lm_service.getBotBasicId` 已經有了）。
 2. **手機實測**：在手機 LINE 收到「客人想聯絡你」後按「開啟聊天」，記錄它開的是「LINE 官方帳號」App 還是瀏覽器網頁，以及是否直接停在**那位客人**的聊天室（不是聊天列表）。電腦上同樣確認一次。
-3. **攝影師本人要先加 OA 為好友並傳過一則訊息**（同 LM-5B 的前提），否則 outcome 一直是 `owner_not_reachable`。
+3. **攝影師本人要先在「系統整合 → 接收通知的 LINE」產生設定碼，用手機 LINE 傳給這個 OA**（LM-5D，同 LM-5B 的前提），否則 outcome 一直是 `owner_not_reachable`。
 4. **後台設一顆按鈕**：Rich Menu（或 Flow Designer）區塊動作選「訊息回傳（postback）」，data 填 `lm:contact`，label 填「聯絡攝影師」。
 5. 驗收：同一人 30 分鐘內連按 5 次 → 自己收到 5 則回覆、攝影師只收到 1 則通知。

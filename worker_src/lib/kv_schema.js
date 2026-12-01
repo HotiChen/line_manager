@@ -130,6 +130,12 @@ export const BotKeys = {
     contactUserThrottle: (botId, lineUserId, windowIndex) => botKey(botId, 'contact_rl_user', lineUserId, String(windowIndex)),
     /** 整個官方帳號的通知節流桶（scope = 'hour' | 'day'） */
     contactBotThrottle: (botId, scope, windowIndex) => botKey(botId, 'contact_rl_bot', scope, String(windowIndex)),
+
+    // ── 通知攝影師的收件人（LM-5D，lib/owner_push.js）──
+    /** 認領過的收件人：{ lineUserId, ownerId, setAt }（lineUserId 是這個 OA 的 webhook 給的，與 OA 同 Provider） */
+    ownerPush: (botId) => botKey(botId, 'owner_push'),
+    /** 等待認領的一次性碼：{ hash, ownerId, expiresAt }（只存雜湊；同一時間每個 bot 只有一組） */
+    ownerPushCode: (botId) => botKey(botId, 'owner_push_code'),
 };
 
 /**
