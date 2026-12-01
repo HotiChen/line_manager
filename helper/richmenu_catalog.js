@@ -95,6 +95,51 @@ export function parseRichMenuCatalog(data) {
   };
 }
 
+/** LM 內建動作的群組代號（不是任何產品的 link_id：link_id 一定是 lnk_ 開頭） */
+export const BUILTIN_GROUP_ID = 'lm';
+
+/**
+ * LM 自己處理的 postback（不經任何產品），讓編輯器能像產品功能一樣用下拉選，不必手打 `lm:contact`。
+ * 後端見 worker_src/lib/event_handler.js 的 handleLmContact（LM-5C）。
+ */
+const BUILTIN_ITEMS = Object.freeze([
+  {
+    id: 'contact', kind: 'postback', label: '聯絡攝影師',
+    description: '客人按了會收到「請直接在這個聊天室留言」的回覆，你的 LINE 會收到通知並可一鍵打開這位客人的聊天室（要先在「系統整合 → 接收通知的 LINE」設定）。',
+    lineAction: { type: 'postback', data: 'lm:contact', label: '聯絡攝影師' },
+  },
+]);
+
+/**
+ * 在目錄最後加上「LM 內建」這一組。不改動傳入的物件；已經有這一組就原樣回傳；壞輸入當空目錄。
+ *
+ * @param {{identityVerified?: boolean, products?: Array<object>}|null|undefined} catalog 正規化後的目錄
+ * @returns {{identityVerified: boolean, products: Array<object>}} 含內建動作的目錄
+ */
+export function withBuiltinActions(catalog) {
+  const base = isObj(catalog) && Array.isArray(catalog.products) ? catalog : { identityVerified: false, products: [] };
+  if (base.products.some((p) => p && p.linkId === BUILTIN_GROUP_ID)) return base;
+  const productName = 'LM 內建功能';
+  const items = BUILTIN_ITEMS.map((it) => ({
+    optionKey: `${BUILTIN_GROUP_ID}:${it.id}`,
+    linkId: BUILTIN_GROUP_ID,
+    productKey: null,
+    productName,
+    id: it.id,
+    kind: it.kind,
+    label: it.label,
+    description: it.description,
+    available: true,
+    unavailableReason: null,
+    action: null,
+    lineAction: { ...it.lineAction },
+  }));
+  return {
+    identityVerified: base.identityVerified === true,
+    products: [...base.products, { linkId: BUILTIN_GROUP_ID, productId: '', productKey: null, productName, items, segments: [] }],
+  };
+}
+
 /**
  * 展開所有已連結產品的選單項目。
  *

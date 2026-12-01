@@ -177,6 +177,7 @@ async function loadAndRenderInitialList(userId) {
   }
 }
 
+import { withBuiltinActions } from '../helper/richmenu_catalog.js';
 import { getTagList } from './tag.js';
 import { showConfirm } from '../helper/modal.helper.js';
 import { toast, withButtonLoading } from "../helper/toast.js";
@@ -208,7 +209,7 @@ import {
 } from "../helper/product_action.js";
 
 // 已連結產品的選單能力目錄（LM-4M）。載不到就是空的，「產品功能」選項會被藏起來。
-let productCatalog = EMPTY_CATALOG;
+let productCatalog = withBuiltinActions(EMPTY_CATALOG); // 聯絡攝影師（LM 內建）在載入前就能選
 // 目前在動作面板上選到的產品動作（存檔時用）
 let pickedProductAction = null;
 

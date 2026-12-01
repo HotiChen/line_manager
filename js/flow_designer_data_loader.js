@@ -8,7 +8,7 @@ import {
 import { getUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
 import { ApiClient as api } from '../helper/api.client.js';
-import { parseRichMenuCatalog } from '../helper/richmenu_catalog.js';
+import { parseRichMenuCatalog, withBuiltinActions } from '../helper/richmenu_catalog.js';
 import { formatFlowActionLabel } from '../helper/flow_bridge.js';
 
 /**
@@ -312,7 +312,7 @@ export class FlowDataLoader {
 
     async loadProductCatalog() {
         if (this.cache.productCatalog) return this.cache.productCatalog;
-        if (this.locks.productCatalog) return { identityVerified: false, products: [] };
+        if (this.locks.productCatalog) return withBuiltinActions(null);
         this.locks.productCatalog = true;
         try {
             const get = async (path, headers) => {
@@ -322,14 +322,14 @@ export class FlowDataLoader {
             const team = await get('/team/members');
             const botId = team && typeof team.botId === 'string' ? team.botId : null;
             if (!botId) {
-                this.cache.productCatalog = { identityVerified: false, products: [] };
+                this.cache.productCatalog = withBuiltinActions(null);
                 return this.cache.productCatalog;
             }
             const data = await get('/bridge/v1/admin/richmenu-catalog', { 'X-Bot-Id': botId });
-            this.cache.productCatalog = parseRichMenuCatalog(data);
+            this.cache.productCatalog = withBuiltinActions(parseRichMenuCatalog(data));
             return this.cache.productCatalog;
         } catch {
-            this.cache.productCatalog = { identityVerified: false, products: [] };
+            this.cache.productCatalog = withBuiltinActions(null);
             return this.cache.productCatalog;
         } finally {
             this.locks.productCatalog = false;

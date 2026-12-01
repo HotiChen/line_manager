@@ -139,3 +139,40 @@ describe('helper/richmenu_catalog.js', () => {
         ]);
     });
 });
+
+// ── LM 內建動作（聯絡攝影師 lm:contact）也能用下拉選，不必手打 postback ──
+import { withBuiltinActions, BUILTIN_GROUP_ID } from '../../helper/richmenu_catalog.js';
+import { productItemsFor, surfaceAllowsProduct, productActionFrom } from '../../helper/product_action.js';
+
+describe('withBuiltinActions（LM 內建：聯絡攝影師）', () => {
+    it('空目錄也有「聯絡攝影師」，存進去是一般的 postback lm:contact', () => {
+        const cat = withBuiltinActions({ identityVerified: false, products: [] });
+        const items = flattenCatalogItems(cat);
+        assert.equal(items.length, 1);
+        assert.equal(items[0].label, '聯絡攝影師');
+        assert.equal(items[0].available, true);
+        assert.deepEqual(productActionFrom(items[0]), { type: 'postback', data: 'lm:contact', label: '聯絡攝影師' });
+    });
+    it('接在已連結產品後面；重複套用不會變兩組；壞輸入當空目錄', () => {
+        const parsed = parseRichMenuCatalog(SAMPLE_API_RESPONSE);
+        const once = withBuiltinActions(parsed);
+        assert.equal(once.products.length, parsed.products.length + 1);
+        assert.equal(once.products.at(-1).linkId, BUILTIN_GROUP_ID);
+        assert.deepEqual(withBuiltinActions(once), once);
+        assert.equal(withBuiltinActions(null).products.length, 1);
+        assert.equal(parsed.products.some((p) => p.linkId === BUILTIN_GROUP_ID), false, '不改動原物件');
+    });
+    it('既有的 lm:contact 按鈕重開時認得回來', () => {
+        const cat = withBuiltinActions(null);
+        assert.equal(matchActionToCatalogItem({ type: 'postback', data: 'lm:contact', label: 'x' }, cat)?.label, '聯絡攝影師');
+    });
+    it('Rich Menu／Quick Reply／Flex 可以選；imagemap（不收 postback）不行', () => {
+        const cat = withBuiltinActions(null);
+        for (const s of ['richmenu', 'quickReply', 'flex']) assert.equal(surfaceAllowsProduct(cat, s), true, s);
+        assert.equal(productItemsFor(cat, 'imagemap').length, 0);
+    });
+    it('不算產品：不出現在備用訊息動作與分眾清單', () => {
+        const cat = withBuiltinActions(parseRichMenuCatalog(SAMPLE_API_RESPONSE));
+        assert.deepEqual(listCatalogSegments(cat), listCatalogSegments(parseRichMenuCatalog(SAMPLE_API_RESPONSE)));
+    });
+});

@@ -2,6 +2,7 @@
  * Quick Reply Builder - 快速回覆編輯器頁面
  */
 
+import { withBuiltinActions } from '../helper/richmenu_catalog.js';
 import { apiBase, getUserId } from '../helper/state.js';
 import { api } from '../helper/api.client.js';
 import { toast } from '../helper/toast.js';
@@ -16,7 +17,7 @@ let currentEditId = null;
 let quickReplyEditor = null;
 let quickReplyList = [];
 // 已連結產品的選單能力目錄（LM-4M）；載不到就是空的，編輯器照舊、只是沒有「產品功能」可選
-let productCatalog = EMPTY_CATALOG;
+let productCatalog = withBuiltinActions(EMPTY_CATALOG); // 聯絡攝影師（LM 內建）在載入前就能選
 
 /**
  * 頁面初始化

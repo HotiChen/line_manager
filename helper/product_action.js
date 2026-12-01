@@ -12,7 +12,7 @@
  * 純邏輯的部分不碰 DOM，單元測試直接驗（tests/unit/test_product_action.mjs）。
  */
 
-import { flattenCatalogItems, describeUnavailableReason, parseRichMenuCatalog } from './richmenu_catalog.js';
+import { flattenCatalogItems, describeUnavailableReason, parseRichMenuCatalog, withBuiltinActions } from './richmenu_catalog.js';
 import { clampActionLabel } from './action_label.js';
 import { ApiClient } from './api.client.js';
 
@@ -105,6 +105,11 @@ export function productOptionText(item) {
  * @returns {Promise<{identityVerified: boolean, products: Array<object>}>} 正規化後的目錄
  */
 export async function loadProductCatalog() {
+  // LM 內建動作（聯絡攝影師）不經 Bridge：產品目錄載不到時也一樣能選
+  return withBuiltinActions(await loadLinkedCatalog());
+}
+
+async function loadLinkedCatalog() {
   try {
     const get = async (path, headers) => {
       const res = await ApiClient.request('GET', path, null, {

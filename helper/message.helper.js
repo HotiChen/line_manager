@@ -367,7 +367,7 @@ export const messageTypeLabels = {
   camera: "相機",
   cameraRoll: "相簿",
   richmenuswitch: "Rich Menu切換",
-  product: "產品功能（已連結產品）"
+  product: "產品功能／聯絡攝影師"
 };
 
 // 🔗 類型表抽到 helper/message_types.js（純資料，可單元測試）；這裡再匯出維持相容。

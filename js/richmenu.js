@@ -5,7 +5,7 @@ import { setInnerHTML } from "../helper/security.js";
 import { processImageFor } from './image.helper.js';
 import { getUserId, setUserId, apiBase } from "../helper/state.js";
 import { api, ApiClient } from "../helper/api.client.js";
-import { parseRichMenuCatalog, formatRichMenuAreaDisplay } from "../helper/richmenu_catalog.js";
+import { parseRichMenuCatalog, formatRichMenuAreaDisplay, withBuiltinActions } from "../helper/richmenu_catalog.js";
 import { RICHMENU_LAYOUT_PRESETS, generatePresetAreas } from "../helper/richmenu_presets.js";
 import { confirmWarning } from "../helper/modal.helper.js";
 import {
@@ -50,7 +50,8 @@ let endPoint = null;
 let selectedAreas = [];
 let imgDiamenions = [];
 let defaultRichmenuId = null;
-let productCatalog = { identityVerified: false, products: [] };
+// LM 內建動作（聯絡攝影師）不經 Bridge，所以目錄載不到時也要有
+let productCatalog = withBuiltinActions(null);
 let productCatalogLoaded = false;
 
 async function loadRichMenuCatalog() {
@@ -64,7 +65,7 @@ async function loadRichMenuCatalog() {
     if (!botId) return productCatalog;
     const data = await get('/bridge/v1/admin/richmenu-catalog', { 'X-Bot-Id': botId });
     if (data) {
-      productCatalog = parseRichMenuCatalog(data);
+      productCatalog = withBuiltinActions(parseRichMenuCatalog(data));
       productCatalogLoaded = true;
     }
   } catch {
