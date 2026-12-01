@@ -108,7 +108,7 @@ describe('lm:contact — 攝影師那側', () => {
         assert.equal(msg.altText, CONTACT_TEXT.ownerTitle);
         assert.ok(JSON.stringify(msg).includes('王小明 在 LINE 按了「聯絡攝影師」，請回覆他。'));
         assert.equal(msg.contents.footer.contents[0].action.label, CONTACT_TEXT.ownerButton);
-        assert.equal(msg.contents.footer.contents[0].action.uri, `https://chat.line.biz/${BOT}/chat/${USER}`);
+        assert.equal(msg.contents.footer.contents[0].action.uri, 'https://chat.line.biz/');
     });
 
     it('查不到顯示名稱 → 用通用稱呼，照樣通知', async () => {

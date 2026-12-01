@@ -6,13 +6,14 @@
  * 也**不受 `BRIDGE_ENABLED` 影響**（沒綁定產品的好友按下去一樣有效），而且不碰 D1。
  *
  * 放在 `bridge/` 只為了共用 LM-5B 已經做好的三件事，不是因為它屬於 Bridge：
- *   - 收件人：`lm_service.getOwnerPushTarget`（owner 必須是「經這個官方帳號 webhook 互動過」的會員）
+ *   - 收件人：`lm_service.getOwnerPushTarget`（LM-5D：owner 用通知碼從這個官方帳號認領的 LINE）
  *   - 訊息外觀：`content.js` 的固定 Flex 範本與 `checkActionUrl` 網址白名單
  *   - LINE 月額度對帳：`quota.js`
  * （`bridge/` 不得 import LM 內部模組，所以顯示名稱由呼叫端用 `resolveDisplayName` 回呼提供。）
  *
  * 安全性質：
- *   - 「開啟聊天」連結裡有客人的 LINE userId。它**只**出現在推給攝影師本人的那則 LINE 訊息裡，
+ *   - 「開啟聊天列表」連結是固定的聊天首頁，不含任何 id（聊天室網址用的是另一套 id，見 buildOwnerChatUrl）。
+ *     舊版連結含客人的 LINE userId；以下的保護照舊保留：連結**只**出現在推給攝影師本人的那則 LINE 訊息裡，
  *     不進任何 API 回應、稽核或 log（`tests/unit/test_owner_contact.mjs` 擋著）。
  *   - 連結由 LM 自己組，botId／userId 必須是 `[A-Za-z0-9_-]{2,64}`，組好之後再過一次
  *     `checkActionUrl(…, CHAT_CONSOLE_DOMAINS)`：兩道關卡都過不了就不附按鈕（或整則不送）。
@@ -38,7 +39,7 @@ export const CONTACT_TEXT = Object.freeze({
   // 不寫「已通知攝影師」：LM 無法保證推播送到（未加好友、封鎖、額度用完都可能失敗）
   customerBody: "收到！請直接在這個聊天室留言，攝影師看到會盡快回覆你。",
   ownerTitle: "客人想聯絡你",
-  ownerButton: "開啟聊天",
+  ownerButton: "開啟聊天列表",
   fallbackName: "這位客人",
 });
 
@@ -79,20 +80,20 @@ const MAX_NAME_CHARS = 40;
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 
 /**
- * 「開啟聊天」的網址：LINE 官方帳號管理後台裡「這位客人」的聊天室。
+ * 「開啟聊天」的網址：LINE 官方帳號管理後台的聊天首頁（選帳號 → 聊天列表）。
  *
- * 形式 `https://chat.line.biz/<botId>/chat/<userId>`，botId 就是 webhook 的 `destination`
- * （LM 到處用的那個 botId）。**實機行為（手機點了開 App 還是網頁）尚未驗證**，見
- * `docs/integration/ops-checklist-ip.md`。
+ * 2026-12-01 實機驗證：聊天室網址是 `https://chat.line.biz/<聊天用的帳號 id>/chat/<聊天用的客人 id>`，
+ * **兩段都不是** Messaging API 給的 id（webhook 的 destination 與客人的 userId 都對不上，開了顯示
+ * 「此帳號不存在或沒有使用其聊天功能的權限」），API 也查不到聊天用的 id。所以只能開聊天首頁，
+ * 攝影師依通知內文的顯示名稱找到這位客人。好處：網址裡不再有任何 id。
  *
- * @param {unknown} botId
- * @param {unknown} lineUserId
- * @returns {string|null} 任一個 id 形狀不對、或組出的網址不在白名單內就回 null
+ * 參數保留只為了不改呼叫端；不再使用。
+ *
+ * @returns {string|null} 固定的聊天首頁（過不了白名單時 null，不附按鈕）
  */
-export function buildOwnerChatUrl(botId, lineUserId) {
-  if (typeof botId !== "string" || typeof lineUserId !== "string") return null;
-  if (!ID_RE.test(botId) || !ID_RE.test(lineUserId)) return null;
-  const checked = checkActionUrl(`https://${CHAT_CONSOLE_DOMAINS[0]}/${botId}/chat/${lineUserId}`, CHAT_CONSOLE_DOMAINS);
+// eslint-disable-next-line no-unused-vars
+export function buildOwnerChatUrl(_botId, _lineUserId) {
+  const checked = checkActionUrl(`https://${CHAT_CONSOLE_DOMAINS[0]}/`, CHAT_CONSOLE_DOMAINS);
   return checked.ok ? checked.url : null;
 }
 

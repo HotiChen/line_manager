@@ -78,8 +78,9 @@ const notify = (over = {}) => notifyOwnerOfContact(env, {
 });
 
 describe('buildOwnerChatUrl', () => {
-    it('組出 LINE 官方帳號管理後台的該客人聊天室網址', () => {
-        assert.equal(buildOwnerChatUrl(BOT, USER), `https://chat.line.biz/${BOT}/chat/${USER}`);
+    it('固定開聊天首頁：聊天室網址用的 id 不是 Messaging API 的 id（2026-12-01 實機），所以網址不含任何 id', () => {
+        assert.equal(buildOwnerChatUrl(BOT, USER), 'https://chat.line.biz/');
+        assert.ok(!buildOwnerChatUrl(BOT, USER).includes(BOT) && !buildOwnerChatUrl(BOT, USER).includes(USER));
     });
 
     it('網域就是白名單裡那一個', () => {
@@ -87,21 +88,11 @@ describe('buildOwnerChatUrl', () => {
         assert.equal(new URL(buildOwnerChatUrl(BOT, USER)).hostname, 'chat.line.biz');
     });
 
-    for (const [name, botId, userId] of [
-        ['botId 有斜線', `${BOT}/../evil`, USER],
-        ['userId 有斜線', BOT, `${USER}/x`],
-        ['userId 有 query', BOT, `${USER}?a=1`],
-        ['userId 有冒號', BOT, `${USER}:x`],
-        ['userId 有空白', BOT, `${USER} x`],
-        ['userId 是整個網址', BOT, 'https://evil.example.com/'],
-        ['空字串', '', USER],
-        ['不是字串', BOT, null],
-        ['過長', BOT, 'U'.repeat(200)],
-    ]) {
-        it(`${name} → null`, () => {
-            assert.equal(buildOwnerChatUrl(botId, userId), null);
-        });
-    }
+    it('參數是什麼都一樣（不會被拼進網址）', () => {
+        for (const v of [`${BOT}/../evil`, 'https://evil.example.com/', '', null]) {
+            assert.equal(buildOwnerChatUrl(v, v), 'https://chat.line.biz/');
+        }
+    });
 });
 
 describe('sanitizeDisplayName', () => {
@@ -148,7 +139,7 @@ describe('客人的回覆內容', () => {
 });
 
 describe('攝影師的通知內容', () => {
-    const chatUrl = `https://chat.line.biz/${BOT}/chat/${USER}`;
+    const chatUrl = 'https://chat.line.biz/';
 
     it('標題、內文、按鈕都照規格', () => {
         const msg = buildOwnerNotice({ displayName: '王小明', chatUrl });
@@ -156,7 +147,7 @@ describe('攝影師的通知內容', () => {
         assert.equal(msg.altText, '客人想聯絡你');
         assert.ok(dump.includes('王小明 在 LINE 按了「聯絡攝影師」，請回覆他。'));
         assert.equal(msg.contents.footer.contents[0].action.type, 'uri');
-        assert.equal(msg.contents.footer.contents[0].action.label, '開啟聊天');
+        assert.equal(msg.contents.footer.contents[0].action.label, '開啟聊天列表');
         assert.equal(msg.contents.footer.contents[0].action.uri, chatUrl);
     });
 
@@ -179,7 +170,7 @@ describe('notifyOwnerOfContact — 正常送出', () => {
         assert.equal(line.pushCalls.length, 1);
         assert.equal(line.pushCalls[0].to, PUSH);
         const dump = JSON.stringify(line.pushCalls[0]);
-        assert.ok(dump.includes(`https://chat.line.biz/${BOT}/chat/${USER}`));
+        assert.ok(dump.includes('https://chat.line.biz/'));
         assert.ok(dump.includes('王小明'));
     });
 
@@ -217,7 +208,7 @@ describe('notifyOwnerOfContact — 正常送出', () => {
         const dump = JSON.stringify(line.pushCalls[0]);
         assert.ok(!dump.includes('https://evil'), '協定沒洗掉');
         const uris = JSON.stringify(line.pushCalls[0]).match(/https?:\/\/[^"]+/g) || [];
-        assert.deepEqual(uris, [`https://chat.line.biz/${BOT}/chat/${USER}`]);
+        assert.deepEqual(uris, ['https://chat.line.biz/']);
     });
 
     it('取顯示名稱時丟錯 → 不影響通知', async () => {
