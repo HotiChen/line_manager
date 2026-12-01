@@ -124,6 +124,12 @@ export const BotKeys = {
     quota: (botId, period) => botKey(botId, 'quota', period),
     /** 系統限流桶：per (bot, system)，輪替 service key 不會重置 */
     systemRateLimit: (botId, system, windowIndex) => botKey(botId, 'sys_rl', system, String(windowIndex)),
+
+    // ── 「聯絡攝影師」節流（LM-5C）──
+    /** 同一位客人的通知節流桶（30 分鐘一次） */
+    contactUserThrottle: (botId, lineUserId, windowIndex) => botKey(botId, 'contact_rl_user', lineUserId, String(windowIndex)),
+    /** 整個官方帳號的通知節流桶（scope = 'hour' | 'day'） */
+    contactBotThrottle: (botId, scope, windowIndex) => botKey(botId, 'contact_rl_bot', scope, String(windowIndex)),
 };
 
 /**

@@ -26,6 +26,8 @@ import { openBotStoreFor } from './bot_store.js';
 import { tryConsumeBindCode, markBlocked, restoreFollow } from '../bridge/binding.js';
 // LM-4B 事件轉發：px: postback 單向呼叫 Bridge 的 events.js（BRIDGE_ENABLED 不是 "1" 時它什麼都不做）
 import { forwardPostback } from '../bridge/events.js';
+// LM-5C「聯絡攝影師」：lm:contact 的通知側。產品不參與，不受 BRIDGE_ENABLED 影響；放在 bridge/ 只為共用訊息範本與額度對帳
+import { buildCustomerReply, notifyOwnerOfContact } from '../bridge/owner_contact.js';
 
 /**
  * 把 botId 併進會員的 botIds。
@@ -515,6 +517,33 @@ async function handleLmFlex(route, { event, env, userId, store, lineUserId, acce
     await incrementMessageCount(store, 'reply');
 }
 
+/**
+ * lm:contact → Rich Menu「聯絡攝影師」（LM-5C）。
+ *
+ * 兩件事，順序固定：
+ *   1. **無條件**回覆客人（驗收要求 2.5 秒內收到）—— 不等攝影師那端，也不因通知失敗而取消。
+ *   2. 盡力通知攝影師（節流、未加好友、封鎖、額度不足都只記原因碼）。
+ *
+ * 通知裡的「開啟聊天」連結含客人的 LINE userId，只會出現在推給攝影師本人的訊息裡：
+ * 不進客人的回覆，也不進 log（`notifyOwnerOfContact` 只回 outcome）。
+ */
+async function handleLmContact(route, { env, event, store, lineUserId, accessToken, botId }) {
+    await replyWithRetry(event.replyToken, [buildCustomerReply()], accessToken);
+    await incrementMessageCount(store, 'reply');
+
+    const { outcome } = await notifyOwnerOfContact(env, {
+        botId,
+        lineUserId,
+        accessToken,
+        // 只有真的要送通知時才向 LINE 查顯示名稱（被節流時不查）
+        resolveDisplayName: async () => {
+            const profile = await getLineUserProfile(lineUserId, accessToken);
+            return profile && profile.displayName;
+        },
+    });
+    if (outcome !== 'sent') auditPostback(`lm_contact_${outcome}`, route);
+}
+
 /** lm:menu?tab=<alias> → 用 Rich Menu alias 切換這位使用者的選單；不回覆 */
 async function handleLmMenu(route, { lineUserId, accessToken }) {
     const tab = route.params.tab;
@@ -544,10 +573,11 @@ export async function handlePostbackEvent(event, env, userId, accessToken, ctx, 
     try {
         switch (route.kind) {
             case 'lm': {
-                const deps = { event, env, userId, store, lineUserId, accessToken };
+                const deps = { event, env, userId, store, lineUserId, accessToken, botId };
                 if (route.action === 'reply') return await handleLmReply(route, deps);
                 if (route.action === 'menu') return await handleLmMenu(route, deps);
                 if (route.action === 'flex') return await handleLmFlex(route, deps);
+                if (route.action === 'contact') return await handleLmContact(route, deps);
                 return auditPostback('lm_unknown_action', route);
             }
             case 'px': {

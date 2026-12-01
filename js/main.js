@@ -12,7 +12,7 @@ setupGlobalErrorHandlers();
 
 
 
-const APP_VERSION = '20261129-10';
+const APP_VERSION = '20261129-11';
 let currentPageName = 'dashboard';
 
 // BUG-002: AbortController 追蹤 bot selector 的 change listener，重新初始化時先取消舊的

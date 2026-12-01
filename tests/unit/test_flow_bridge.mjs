@@ -198,6 +198,12 @@ describe('helper/flow_bridge.js — postbackDisplayName（流程圖上 postback 
         assert.equal(postbackDisplayName({ type: 'postback', data: 'px:ip:other', label: 'px:ip:other' }, catalog), 'px:ip:other');
         assert.equal(postbackDisplayName({ type: 'postback', data: 'px:ip:plans' }, null), 'px:ip:plans');
     });
+
+    it('lm:contact → 聯絡攝影師（即使 label 被填成 data 本身，也不用目錄）', async () => {
+        const { postbackDisplayName } = await import('../../helper/flow_bridge.js');
+        assert.equal(postbackDisplayName({ type: 'postback', data: 'lm:contact' }, null), '聯絡攝影師');
+        assert.equal(postbackDisplayName({ type: 'postback', data: 'lm:contact', label: 'lm:contact' }, null), '聯絡攝影師');
+    });
 });
 
 describe('helper/flow_bridge.js — uriDisplayName（流程圖上 URI 節點的名稱）', () => {

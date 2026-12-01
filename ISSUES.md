@@ -12,6 +12,7 @@
 2. [Bug](#bugs)
 3. [待開發功能](#features)（含 FEAT-009 成員權限、FEAT-010 危險操作再驗證、FEAT-011 等待動畫）
 4. [人多時才會發生的問題（Scaling）](#scaling)
+5. [技術債（Tech Debt）](#tech-debt)
 
 ---
 
@@ -627,3 +628,39 @@ LINE 的素材是管道側的東西，本來就該住在 LM。現在圖片這件
 排進來（Tim 2026-11-29）:
   FEAT-012（圖片搬 R2，一併關掉 SEC-008）→ FEAT-011（等產品回覆的「…」動畫）
 ```
+
+---
+
+## Tech Debt
+
+### DEBT-001 — `content.js` 與 `quota.js` 是 LM 側的東西，住在 `bridge/` 裡
+
+**狀態**: 🟡 已定位，刻意不動（2026-12-01，三次法則）
+**檔案**: [`worker_src/bridge/content.js`](worker_src/bridge/content.js)（`buildFlexMessage`）、[`worker_src/bridge/quota.js`](worker_src/bridge/quota.js)、[`eslint.config.js`](eslint.config.js)（`no-restricted-imports` 的 (i-b) 區塊）、[`tests/helpers/import_boundary.mjs`](tests/helpers/import_boundary.mjs)（`LM_SIDE_BRIDGE_ALLOWED`）
+
+**白話說明**
+`worker_src/bridge/` 的規矩是「產品整合專用，LM 側不准 import 它」。但 `content.js` 的 Flex 訊息範本和 `quota.js` 的 LINE 月額度對帳其實是 **LM 側的概念** —— 和產品無關，只是當初先在 Bridge 裡用到，就寫在那裡了。
+
+於是每次有「LM 自己的功能要用到這兩個東西」，就得在 `event_handler.js` 的 bridge import 白名單上多開一格。目前開了三格：
+
+| 工單 | 放行的檔 | 為什麼 |
+|---|---|---|
+| LM-3A | `bridge/binding.js` | webhook 收綁定碼 |
+| LM-4B | `bridge/events.js` | `px:` postback 轉發給產品 |
+| LM-5C | `bridge/owner_contact.js` | `lm:contact` 通知攝影師（**完全不經產品**，只是要共用 `content.js` 與 `quota.js`） |
+
+前兩個是真的要碰產品，第三個不是 —— 它之所以住在 `bridge/`，純粹因為它要用的工具在那裡。
+
+**為什麼現在不動**
+把 `owner_contact.js` 搬到 `lib/` 會變成 `lib/` 反過來 import `bridge/`，那個方向比現在更糟（也會撞到 `test_import_boundary` 規則 (i)）。eslint 那條放行規則把三個檔與各自的工單理由都寫明了，讀得懂、擋得住，夠用。Tim 2026-12-01 看過 diff 後決定維持現狀。
+
+**什麼時候要處理（觸發條件）**
+出現**第四個**需要從 `event_handler.js` 碰 `bridge/` 的功能時。那時不要再把 `no-restricted-imports` 放寬一格，而是把 LM 側的東西抽出來：
+
+- `bridge/content.js` 的 `buildFlexMessage`（以及 `checkActionUrl`）→ `lib/line_card.js`
+- `bridge/quota.js` → `lib/push_quota.js`
+
+抽出來之後 `bridge/` 用放行清單 import 它們（`BRIDGE_ALLOWED_EXTERNAL` 加兩筆），LM 側直接 import，`owner_contact.js` 就可以搬回 `lib/`，白名單縮回只剩真的要碰產品的 `binding.js` 與 `events.js`。
+
+**判斷依據**：三次法則 —— 兩次是巧合，第三次還能忍（白名單寫得夠清楚），第四次就是模式，該重構了。
+

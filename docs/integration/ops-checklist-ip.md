@@ -1,6 +1,6 @@
 # LM ↔ IP（Image Picker）整合操作表
 
-最後更新：2026-11-29（晚，交接）。每次動到整合就更新這張表；換 session 先讀它。
+最後更新：2026-12-01（LM-5C「聯絡攝影師」＋回覆 IP 的三個確認）。每次動到整合就更新這張表；換 session 先讀它。
 
 **下一個 session 從「交接（2026-11-29 晚）」那一段開始。**
 兩邊的分工原則見 `adr-001-lm-product-boundary.md`；LM 這側的設計見 `lm-4-plan.md`。
@@ -56,6 +56,7 @@
 | 0a-1 | 部署 2026-11-29 的分眾規則修正後，到**沒有設定過規則的官方帳號**（例如「熱茶小秘書」）打開分眾圖文選單：若還看到別的帳號的 `ip:vip` 規則（紅字「找不到這個選單」），按垃圾桶刪除再「儲存所有規則」 | LM 後台 | 修正前規則存在 owner 共用的 key，切換帳號會互相看到；修正後各帳號分開，但先前可能已被複製過去 |
 | 0b | （選做）IP 呼叫 `PUT /bridge/v1/links/{id}/catalog` 登記每位攝影師的公開方案頁（`plans.html?s=…`，`kind: uri`），並重新 vendor 契約 1.1.0 | IP | 只有 Tim 一位攝影師時，Rich Menu 手動貼網址即可；第二位攝影師加入前再做。**2026-11-29 起這是方案展示的首選路線**（ADR-001 附註 A：方案在 IP 凍結） |
 | 0c | **LM-5B 通知攝影師**（`POST /bridge/v1/notify-owner`、scope `owner:notify`）：部署後，IP 要有這個 scope 才能呼叫 —— 營運 `PATCH` 產品 `scopes` 加上 `owner:notify`（只增），**再讓攝影師重新授權一次連結**（既有連結的 scope 在授權當下就固定了）。前提：攝影師本人要先加 OA 為好友並傳過一則訊息，否則回 `OWNER_NOT_REACHABLE`。沒有 D1 遷移 | LM／IP | 2026-11-29 實作完成（尚未部署）。IP 側要在「客人要找你」「選片完成」等事件呼叫它 |
+| 0d | **LM-5C「聯絡攝影師」**（`lm:contact`，LM 全權處理、不經 IP、不受 `BRIDGE_ENABLED` 影響、沒有 D1 遷移）：部署後 Tim 要 ①在後台把一顆 Rich Menu 按鈕設成 postback `lm:contact` ②在電腦上登入 `chat.line.biz` 開任一位好友的聊天室，確認網址真的是 `https://chat.line.biz/<botId>/chat/<userId>`、第一段等於 botId（destination）③手機與電腦各按一次通知裡的「開啟聊天」，確認直接停在那位客人的聊天室、並記錄開 App 還是網頁 ④本人先加 OA 好友並傳過一則訊息（否則 `owner_not_reachable`）。設計與完整驗收：`lm-5c-plan.md` | LM／Tim | 2026-12-01 實作完成（尚未部署）。**網址格式與手機行為還沒實機驗證過** |
 | 1 | 確認未綁定客人的「我的相片」畫面 | 手機 | 未綁定會導到 `mine.html#e=bind`。已綁定那條路徑 2026-11-25 夜實測過 |
 | 2 | 處理 L2 審查的三個「應修」 | IP | ①identity 節流只有全站 key、沒有 per-IP ②公開路由每次請求跑無索引全表 DELETE，且在 cap 之前 ③`main` 上兩個 D1 statement 預算測試是紅的（3028/3030），10 分鐘 cron 距上限只剩 8 句 |
 | 3 | push `review/l2-security` 或把報告併進 `main` | IP | 報告目前只在本機 |
@@ -146,3 +147,31 @@ Flow Designer 沒有瀏覽器測試套件。這次用 Playwright 開 `pages/flow
 - 在 LM 後台找：側邊選單「系統整合」，頁面下方「已連結的產品」→「備用訊息」，再往下是「LINE 身分（我的相片）」。
 - **IP 的頁面不在 workers.dev 上**：`mine.html`、`plans.html` 這些靜態頁由 `https://imhoti.tw/studio/` 提供（worker.js 的 `LINE_PICK_PAGE`），`imagepicker.hotichen.workers.dev` 只收 API，開頁面會得到 `{"error":"Unauthorized"}`。要直接看畫面就開 `https://imhoti.tw/studio/mine.html#e=bind`。
 - **IP 的資料夾有兩層同一個 repo 的 checkout**：`~/Desktop/Claude code/imge_picker`（外層，HEAD 停在 `db03cf6`，`worker/wrangler.toml` 裡連 `LINE_MY_PHOTOS` 都還沒有）與 `~/Desktop/Claude code/imge_picker/imge_picker`（內層，現行版本）。部署或跑遷移前先 `git log --oneline -1` 確認在內層，不然會部到舊版。
+
+## 交接（2026-12-01：IP 來信兩件事）
+
+### 【一】IP 問 notify-owner 的兩個確認 —— 都查過了，結論在這
+
+1. **`owner:notify` scope**：IP 現在那條連結**還沒有**這個 scope（上面「基本資料」的「授權 scopes」只有六個，不含 `owner:notify`）。
+   - 補法照 #0c：營運 `PATCH /bridge/v1/admin/products/{id}` 把 `owner:notify` 加進產品 `scopes`（只增），**再讓攝影師重新授權一次連結** —— 既有連結的 scope 在授權當下就固定了（`worker_src/bridge/auth.js` 的 `authenticateLink` 取的是 金鑰 ∩ 連結 ∩ `LINK_SCOPES` 的交集）。只改產品不重新授權，連結還是沒有這個 scope。
+   - 403 `SCOPE_DENIED` 實際擋在 `worker_src/bridge/auth.js` 的 `authenticateLink`：`if (requiredScope && !scopes.includes(requiredScope)) return deny("SCOPE_DENIED", …)`，由 `owner_notify.js` 的 `withLink(handleNotify, "owner:notify")` 帶進去。
+2. **Provider 不同 → userId 不同 → 一直 409 `OWNER_NOT_REACHABLE`**：LM 已經是 fail-closed 的設計，不會推給不確定的 id，但 IP 擔心的「一直 409」確實會發生，而且**不是 LM 選錯收件人**：
+   - LM 的收件人是 `lm_service.getOwnerPushTarget`：先 `resolveOwner(env, botId)` 拿 `bot:{botId}:owner`（那是後台 LINE Login／LIFF 登入的 userId），**再要求他本人是 `hasWebhookMember`** —— 會員資料的 `botIds` 含這個 bot，而 `botIds` 只有 webhook（事件的 destination）會寫入，`/member/save` 不接受 body 裡的 botIds。
+   - 所以「Login channel 與 Messaging API channel 不同 Provider」時，後台登入拿到的 userId 不會出現在這個 OA 的 webhook 會員裡 → `hasWebhookMember` 回 false → `getOwnerPushTarget` 回 null → 409，而**不會**誤推給別人。這是對的行為。
+   - 真正的修法是把兩個 channel 放到同一個 Provider（Tim 的清單，見下），而**不是**改 LM 的收件人邏輯。LM-4C 的實作紀錄已經寫明：LINE 沒有「查兩個 channel 是否同 Provider」的 API，只能用「這個 userId 是不是這個 OA 的 webhook 會員」反證。
+   - **現況很可能已經是同一個 Provider**：LIFF `1661215693-0Y7057vq` 是 LM 幫 Tim 在他自己的 Provider 下建的（LM-4C 要求「在自己 OA 的 Provider 底下建立 LINE Login channel」），而且「LIFF → LM 驗證身分 → 導回 IP」已經實測通過 —— 那條路徑同樣經過 `hasWebhookMember`，過得了就代表 userId 對得上。**所以 409 更可能的原因是 scope 沒補（第 1 點），或 Tim 本人沒加 OA 好友／沒傳過訊息。**
+   - 要在綁定當下就擋掉而不是等到要送通知才 409：授權頁可以在勾選 `owner:notify` 時先跑一次 `hasWebhookMember`，不通過就顯示「請先加這個官方帳號為好友並傳一則訊息」。**這次沒做**（會動到 `link_authorize_form`，而且現況大概不是這個問題）；要做再開一張單。
+
+### 【二】LM-5C「聯絡攝影師」已實作（見上表 #0d、`lm-5c-plan.md`）
+
+回答 IP 問的三件事：
+
+1. **聊天室連結格式**：`https://chat.line.biz/<botId>/chat/<userId>`，`botId` = webhook 的 `destination`。**LM 這邊也沒有實機驗證過**（LINE 官方文件沒有寫這個網址，只有社群貼文提到 `https://chat.line.biz/YYYY/chat/XXXX` 的形狀）。已寫進程式，列進 Tim 的實機清單；若第一段其實是 basic ID，改 `owner_contact.js` 的 `buildOwnerChatUrl` 一個函式即可。手機上點了開 App 還是網頁同樣要實機確認。
+2. **白名單**：`chat.line.biz` 已加進 **LM 內部**的按鈕白名單（`owner_contact.js` 的 `CHAT_CONSOLE_DOMAINS`）。這和產品登記的 `url_domains` 是兩套 —— IP 永遠不能把 `action.url` 指到這個網域。
+3. **額度是否共用**：**LINE 的月額度共用，節流／預算分開。**
+   - 共用的：OA 的 LINE 月訊息額度（免費 200 則）。兩邊都走 `bridge/quota.js` 的 `checkQuota`／`recordUsage`，記在同一個 `bot:{botId}:quota:{YYYYMM}`。
+   - 分開的：IP 的 `notify-owner` 是 D1 原子計數、每連結每小時 10 則／每日 50 則；LM-5C 是 KV fixed-window、同一人 30 分鐘 1 則＋每個 OA 每小時 3 則／每天 10 則。
+   - 為了不擠掉 IP 的通知：LM-5C 送通知前要求月額度剩餘 **> 20 則**（`PRODUCT_QUOTA_RESERVE`），不足就不送聯絡通知、只記 log。IP 的 `notify-owner` 沒有這個保留，所以是 IP 優先。
+
+### 多人收件（老闆＋助理）—— 待決，這次不做
+設計草案寫在 `adr-001-lm-product-boundary.md` 附註 B.4：名單沿用 `bot:{botId}:permissions` 的 `users[]` 加一個 `notify: true` 欄位（不另開名單、不需遷移）；額度**按人次**算（LINE 對 push 就是按收件人數計費，`quota.js` 的 `cost` 本來就是收件人數）；`notify-owner` 的每連結預算維持按「則」。要先確認 Tim 願意讓標了 `notify` 的人看到客人的聊天室（「開啟聊天」連結裡有客人的 userId）。

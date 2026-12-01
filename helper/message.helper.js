@@ -722,7 +722,7 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
       inputContainer.appendChild(input);
       const hint = document.createElement("div");
       hint.className = "form-text";
-      hint.textContent = "轉給產品用 px:<產品代號>:<動作>；LM 內建動作用 lm:reply / lm:menu。使用者按下去不會在聊天室顯示文字。";
+      hint.textContent = "轉給產品用 px:<產品代號>:<動作>；LM 內建動作用 lm:reply / lm:menu / lm:contact（聯絡攝影師）。使用者按下去不會在聊天室顯示文字。";
       inputContainer.appendChild(hint);
       return;
     }

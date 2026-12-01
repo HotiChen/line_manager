@@ -37,13 +37,17 @@ export async function checkRateLimit(env, userId, options = {}) {
 }
 
 /**
- * 共用的 fixed-window 計數核心。
+ * 共用的 fixed-window 計數核心。放行時就把計數加上去（取走一個名額）。
+ *
+ * 固定時間窗：窗邊界一過計數歸零，所以「30 分鐘一次」實際上是「每個 30 分鐘的窗一次」。
+ * 這對節流來說夠用（連按會被擋），也與本檔其他限流一致。
  *
  * @param {Object} env
  * @param {(windowIndex: number) => string} keyFor - 由時間窗索引產生 KV key
  * @param {Object} [options] - { limit, windowSec }
+ * @returns {Promise<{allowed: boolean, remaining: number, resetAt: number}>}
  */
-async function checkBucket(env, keyFor, options = {}) {
+export async function checkBucket(env, keyFor, options = {}) {
     const limit = options.limit || DEFAULT_LIMIT;
     const windowSec = options.windowSec || DEFAULT_WINDOW_SEC;
     const now = Date.now();

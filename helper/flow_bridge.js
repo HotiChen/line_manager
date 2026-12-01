@@ -181,7 +181,7 @@ export function summarizeSegmentedEntryRules(rules = [], richmenus = []) {
 /**
  * 流程圖上 postback 節點要顯示的名稱（給人看的中文，不是技術代碼）。
  *
- * 順序：產品目錄的名稱（px:ip:plans → 工作室方案）→ lm:reply?key=X → 「回覆：X」
+ * 順序：產品目錄的名稱（px:ip:plans → 工作室方案）→ LM 內建動作（lm:contact）→ lm:reply?key=X → 「回覆：X」
  * → 有意義的自訂 label（不等於 data 本身）→ 原始 data。
  *
  * @param {object|null|undefined} action LINE postback action
@@ -197,6 +197,8 @@ export function postbackDisplayName(action, productCatalog = null) {
     const matched = matchActionToCatalogItem({ type: 'postback', data }, productCatalog);
     if (matched) return matched.label;
   }
+  // LM 內建動作：名稱固定在後端，不讓 label 蓋掉（label 常被填成 data 本身）
+  if (data === 'lm:contact') return '聯絡攝影師';
   const reply = /^lm:reply\?key=(.+)$/.exec(data);
   if (reply && (!label || label === data)) {
     try { return `回覆：${decodeURIComponent(reply[1])}`; } catch { return `回覆：${reply[1]}`; }

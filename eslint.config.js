@@ -69,14 +69,14 @@ export default [
         },
     },
     {
-        // (i-b) LM-3A／LM-4B 接縫：lib/event_handler.js 只准 import bridge/binding.js 與 bridge/events.js（tests/helpers/import_boundary.mjs 的 LM_SIDE_BRIDGE_ALLOWED）
+        // (i-b) LM-3A／LM-4B／LM-5C 接縫：lib/event_handler.js 只准 import bridge/binding.js、bridge/events.js 與 bridge/owner_contact.js（tests/helpers/import_boundary.mjs 的 LM_SIDE_BRIDGE_ALLOWED）
         files: ['worker_src/lib/event_handler.js'],
         rules: {
             'no-restricted-imports': ['error', {
                 patterns: [{
-                    // 指到 bridge/ 的 specifier，但排除 ../bridge/binding.js（gitignore 風格的 negation 不處理 ../，所以用 regex）
-                    regex: '^(?!\\.\\./bridge/(binding|events)\\.js$)(.*/)?bridge(/|$)',
-                    message: 'event_handler.js 只能 import bridge/binding.js 與 bridge/events.js（LM-3A、LM-4B 的 webhook 接縫）。',
+                    // 指到 bridge/ 的 specifier，但排除放行的那幾個（gitignore 風格的 negation 不處理 ../，所以用 regex）
+                    regex: '^(?!\\.\\./bridge/(binding|events|owner_contact)\\.js$)(.*/)?bridge(/|$)',
+                    message: 'event_handler.js 只能 import bridge/binding.js、bridge/events.js 與 bridge/owner_contact.js（LM-3A、LM-4B、LM-5C 的 webhook 接縫）。',
                 }],
             }],
         },
