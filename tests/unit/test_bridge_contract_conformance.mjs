@@ -62,6 +62,7 @@ const CONTACT_GET = OP('GET', '/bridge/v1/contacts/{external_contact_ref}');
 const CONTACT_DELETE = OP('DELETE', '/bridge/v1/contacts/{external_contact_ref}');
 const SEGMENT_PUT = OP('PUT', '/bridge/v1/contacts/{external_contact_ref}/segment');
 const IDENTITY_TOKEN = OP('POST', '/bridge/v1/identity/token');
+const IDENTITY_BIND = OP('POST', '/bridge/v1/identity/bind');
 const MESSAGES = OP('POST', '/bridge/v1/messages');
 const NOTIFY_OWNER = OP('POST', '/bridge/v1/notify-owner');
 const RAW_PUSH = OP('POST', '/bridge/v1/raw/push');
@@ -634,6 +635,17 @@ describe('POST /bridge/v1/identity/token', () => {
         assert.deepEqual(none.body, { link_id: LNK_A, contact: null });
     });
 
+    it('200 未綁定且有 contacts:bind → 另帶 bind_ticket 與 bind_ticket_expires_at（符合規格的選填欄位）', async () => {
+        const code = await newCode();
+        const { sha256Hex } = await import('../../worker_src/lib/crypto_util.js');
+        const bdb = await import('../../worker_src/bridge/db.js');
+        await bdb.createPendingBindTicket(env, { codeHash: await sha256Hex(code), linkId: LNK_A, botId: BOT, lineUserId: LINE_USER });
+        const r = await redeem(KEY_A, { body: { code } });
+        assert.equal(r.res.status, 200, r.text);
+        assert.match(r.body.bind_ticket, /^lmt_[A-Za-z0-9_-]{43}$/);
+        assert.ok(!r.text.includes(LINE_USER));
+    });
+
     it('400 INVALID_CODE：用過、格式不對、不存在（同一種回應）；INVALID_REQUEST：本文不是 JSON', async () => {
         const code = await newCode(REF);
         await redeem(KEY_A, { body: { code } });
@@ -644,6 +656,73 @@ describe('POST /bridge/v1/identity/token', () => {
         await withPinnedWindow(async () => {
             let last;
             for (let i = 0; i < 61; i++) last = await redeem(KEY_A, { body: { code: 'x' } });
+            expectErr(last, 429, 'RATE_LIMITED', true);
+            assert.match(last.res.headers.get('Retry-After'), /^[1-9]\d*$/);
+        });
+    });
+});
+
+// ───────────────────────── POST /identity/bind（自助註冊）─────────────────────────
+
+describe('POST /bridge/v1/identity/bind', () => {
+    const bindReq = (key, { body = { bind_ticket: 'x', external_contact_ref: REF }, e = env } = {}) => call(IDENTITY_BIND, 'POST', '/bridge/v1/identity/bind', { key, body, e });
+    const newTicket = async (user = LINE_USER) => {
+        const { sha256Hex, randomToken } = await import('../../worker_src/lib/crypto_util.js');
+        const bdb = await import('../../worker_src/bridge/db.js');
+        const codeHash = await sha256Hex(randomToken('lmi_'));
+        const ticket = randomToken('lmt_');
+        await bdb.createPendingBindTicket(env, { codeHash, linkId: LNK_A, botId: BOT, lineUserId: user });
+        await bdb.activateBindTicket(env, { codeHash, linkId: LNK_A, ticketHash: await sha256Hex(ticket) });
+        return ticket;
+    };
+    beforeEach(async () => {
+        const scopes = JSON.stringify(LINK_SCOPES);
+        await d1.db.prepare('UPDATE links SET scopes = ?2 WHERE link_id = ?1').bind(LNK_A, scopes).run();
+        await d1.db.prepare('UPDATE service_keys SET scopes = ?2 WHERE link_id = ?1').bind(LNK_A, scopes).run();
+    });
+    sharedFailures('POST /identity/bind', (key, e) => bindReq(key, { e }), 'identity:read');
+
+    it('403 SCOPE_DENIED：有 identity:read 但沒有 contacts:bind', async () => {
+        const scopes = JSON.stringify(LINK_SCOPES.filter((s) => s !== 'contacts:bind'));
+        await d1.db.prepare('UPDATE links SET scopes = ?2 WHERE link_id = ?1').bind(LNK_A, scopes).run();
+        expectErr(await bindReq(KEY_A, { body: { bind_ticket: await newTicket(), external_contact_ref: REF } }), 403, 'SCOPE_DENIED', false);
+    });
+
+    it('200 {contact, created}（新綁定 true、已綁定 false；Cache-Control: no-store；沒有 userId）', async () => {
+        const ticket = await newTicket();
+        const created = await bindReq(KEY_A, { body: { bind_ticket: ticket, external_contact_ref: REF } });
+        assert.equal(created.res.status, 200, created.text);
+        assert.deepEqual(created.body, { contact: { external_contact_ref: REF, status: 'bound' }, created: true });
+        const replayed = await bindReq(KEY_A, { body: { bind_ticket: ticket, external_contact_ref: REF } });
+        assert.deepEqual(replayed.body, created.body, '同票同 ref 重送：同樣的 200');
+        const existing = await bindReq(KEY_A, { body: { bind_ticket: await newTicket(), external_contact_ref: REF2 } });
+        assert.deepEqual(existing.body, { contact: { external_contact_ref: REF, status: 'bound' }, created: false });
+        assert.ok(!created.text.includes(LINE_USER) && !existing.text.includes(LINE_USER));
+    });
+
+    it('400 INVALID_TICKET：用過且換 ref、格式不對、不存在；INVALID_REQUEST：ref 不合格式、本文不是 JSON', async () => {
+        const ticket = await newTicket();
+        await bindReq(KEY_A, { body: { bind_ticket: ticket, external_contact_ref: REF } });
+        // 用過的票換另一個 ref（同 ref 是冪等重送，回 200）
+        expectErr(await bindReq(KEY_A, { body: { bind_ticket: ticket, external_contact_ref: REF2 } }), 400, 'INVALID_TICKET', false);
+        for (const t of ['lmt_short', `lmt_${'A'.repeat(43)}`]) {
+            expectErr(await bindReq(KEY_A, { body: { bind_ticket: t, external_contact_ref: REF } }), 400, 'INVALID_TICKET', false);
+        }
+        expectErr(await bindReq(KEY_A, { body: { bind_ticket: `lmt_${'A'.repeat(43)}`, external_contact_ref: 'bad ref' } }), 400, 'INVALID_REQUEST', false);
+        expectErr(await call(IDENTITY_BIND, 'POST', '/bridge/v1/identity/bind', { key: KEY_A, body: 'nope', raw: true }), 400, 'INVALID_REQUEST', false);
+    });
+
+    it('409 REF_TAKEN：ref 已綁定另一個 LINE 帳號（票不消耗）', async () => {
+        await bindContact(LNK_A, REF);
+        const ticket = await newTicket('Uother000000000000000000000000002');
+        expectErr(await bindReq(KEY_A, { body: { bind_ticket: ticket, external_contact_ref: REF } }), 409, 'REF_TAKEN', false);
+        assert.equal((await bindReq(KEY_A, { body: { bind_ticket: ticket, external_contact_ref: REF2 } })).res.status, 200);
+    });
+
+    it('429 RATE_LIMITED + Retry-After（每連結每分鐘 30 次）', async () => {
+        await withPinnedWindow(async () => {
+            let last;
+            for (let i = 0; i < 31; i++) last = await bindReq(KEY_A);
             expectErr(last, 429, 'RATE_LIMITED', true);
             assert.match(last.res.headers.get('Retry-After'), /^[1-9]\d*$/);
         });

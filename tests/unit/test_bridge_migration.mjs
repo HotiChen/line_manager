@@ -10,7 +10,7 @@ import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestD1, readMigrations, splitStatements } from '../helpers/mock_d1.mjs';
 
-const ALL_TABLES = ['audit_log', 'auth_codes', 'bind_codes', 'contacts', 'counters', 'event_fallbacks', 'flags', 'idempotency', 'identity_channels', 'identity_codes', 'links', 'products', 'service_keys', 'systems'];
+const ALL_TABLES = ['audit_log', 'auth_codes', 'bind_codes', 'contacts', 'counters', 'event_fallbacks', 'flags', 'idempotency', 'identity_bind_tickets', 'identity_channels', 'identity_codes', 'links', 'products', 'service_keys', 'systems'];
 
 let d1;
 before(async () => { d1 = await createTestD1(); });
@@ -32,7 +32,7 @@ describe('遷移檔', () => {
         assert.deepEqual(files, [...files].sort());
     });
 
-    it('建立計畫書的十四張表（0001 的四張＋0002 的 products、links、auth_codes＋0003 的 bind_codes、contacts＋0004 的 counters、flags＋0006 的 event_fallbacks＋0007 的 identity_channels、identity_codes）', async () => {
+    it('建立計畫書的十五張表（0001 的四張＋0002 的 products、links、auth_codes＋0003 的 bind_codes、contacts＋0004 的 counters、flags＋0006 的 event_fallbacks＋0007 的 identity_channels、identity_codes＋0009 的 identity_bind_tickets）', async () => {
         assert.deepEqual(await names('table'), ALL_TABLES);
     });
 
@@ -338,6 +338,40 @@ describe('0008 遷移（LM-4M 選單能力目錄）', () => {
             const pCols = (await old.db.prepare('PRAGMA table_info(products)').all()).results.map((c) => c.name);
             const lCols = (await old.db.prepare('PRAGMA table_info(links)').all()).results.map((c) => c.name);
             assert.ok(!pCols.includes('catalog_json') && !lCols.includes('catalog_json'));
+        } finally {
+            await old.dispose();
+        }
+    });
+});
+
+describe('0009 遷移（自助註冊的綁定票）', () => {
+    const file = () => readMigrations().find((m) => m.name === '0009_bridge_identity_bind.sql');
+
+    it('存在、沒有 IF NOT EXISTS；重複套用每一句都失敗', async () => {
+        assert.ok(file(), '缺 0009_bridge_identity_bind.sql');
+        assert.doesNotMatch(file().sql, /IF NOT EXISTS/i);
+        const stmts = splitStatements(file().sql);
+        assert.equal(stmts.length, 2);
+        for (const stmt of stmts) await assert.rejects(() => d1.db.prepare(stmt).run(), /already exists/i, stmt.slice(0, 40));
+    });
+
+    it('code_hash 是主鍵、ticket_hash 唯一但可有多個 NULL（待用列）；有期限索引', async () => {
+        const ins = (code, ticket) => d1.db.prepare(
+            "INSERT INTO identity_bind_tickets (code_hash, ticket_hash, link_id, bot_id, line_user_id, created_at, expires_at) VALUES (?1, ?2, 'l', 'b', 'U', 1, 2)"
+        ).bind(code, ticket).run();
+        await ins('c1', null);
+        await ins('c2', null);
+        await ins('c3', 't');
+        await assert.rejects(() => ins('c4', 't'), /UNIQUE constraint failed/i);
+        await assert.rejects(() => ins('c1', 'x'), /UNIQUE constraint failed/i);
+        assert.ok((await names('index')).includes('idx_identity_bind_tickets_expiry'));
+    });
+
+    it('只套用到 0008 的資料庫沒有 identity_bind_tickets', async () => {
+        const old = await createTestD1({ upTo: '0008' });
+        try {
+            const { results } = await old.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'identity_bind_tickets'").all();
+            assert.equal(results.length, 0);
         } finally {
             await old.dispose();
         }

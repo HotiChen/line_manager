@@ -1307,6 +1307,138 @@ export async function consumeIdentityCode(env, { codeHash, linkId, now = Date.no
   });
 }
 
+// ── 自助註冊的綁定票（migration 0009）──
+//
+// identity_bind_tickets.line_user_id 和 contacts 一樣只供綁定：這一節沒有任何 SELECT 把它讀出來
+// （只寫入、或在 SQL 內當條件與 INSERT … SELECT 的來源），回傳值只有 ref、狀態與時間。
+
+/** 綁定票有效時間：30 分鐘（從產品兌換身分碼起算） */
+export const BIND_TICKET_TTL_MS = 30 * 60 * 1000;
+const BIND_TICKET_PURGE_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * exchange 時寫一列待用列（還沒有票，ticket_hash 為 NULL），期限同身分碼；並順手清掉早已過期的列。
+ * 缺 0009 遷移 → BridgeDbError（呼叫端當作「不發票」）。
+ *
+ * @returns {Promise<{created: boolean}>}
+ */
+export async function createPendingBindTicket(env, { codeHash, linkId, botId, lineUserId, now = Date.now() }) {
+  return withDb(env, async (db) => {
+    const results = await db.batch([
+      db.prepare("DELETE FROM identity_bind_tickets WHERE expires_at < ?1").bind(now - BIND_TICKET_PURGE_AFTER_MS),
+      db
+        .prepare(
+          `INSERT INTO identity_bind_tickets (code_hash, ticket_hash, link_id, bot_id, line_user_id, created_at, expires_at, used_at)
+           VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, NULL) ON CONFLICT (code_hash) DO NOTHING`
+        )
+        .bind(codeHash, linkId, botId, lineUserId, now, now + IDENTITY_CODE_TTL_MS),
+    ]);
+    return { created: results[1].meta.changes === 1 };
+  });
+}
+
+/**
+ * 身分碼兌換成功後啟用綁定票：寫入票的雜湊、期限改成 30 分鐘。每個身分碼只能啟用一次（ticket_hash IS NULL），
+ * 而且必須是發碼那條連結。沒有待用列（已綁定、沒有 contacts:bind、不是會員）或已啟用 → null。
+ *
+ * @returns {Promise<null | {expiresAt: number}>}
+ */
+export async function activateBindTicket(env, { codeHash, linkId, ticketHash, now = Date.now() }) {
+  return withDb(env, async (db) => {
+    const expiresAt = now + BIND_TICKET_TTL_MS;
+    const res = await db
+      .prepare(
+        `UPDATE identity_bind_tickets SET ticket_hash = ?3, expires_at = ?4
+          WHERE code_hash = ?1 AND link_id = ?2 AND ticket_hash IS NULL AND used_at IS NULL`
+      )
+      .bind(codeHash, linkId, ticketHash, expiresAt)
+      .run();
+    return res.meta.changes === 1 ? { expiresAt } : null;
+  });
+}
+
+/**
+ * 用綁定票綁定。單一 batch（一個交易）：
+ *   1. UPDATE used_at：未用、未過期、這條連結、連結 active 且產品未停用，**而且**
+ *      （票上的使用者在這條連結下已經有綁定，或這個 ref 在這條連結下還沒有任何綁定）。
+ *      ref 被別人占用時條件不成立 → 票不被消耗（REF_TAKEN）。
+ *   2. SELECT 票的狀態與「這位使用者在這條連結下既有的 ref／狀態」（寫入前），不讀出 line_user_id。
+ *   3. INSERT 綁定，條件是第 1 步真的搶到、而且這位使用者在這條連結下還沒有任何綁定。絕不覆蓋既有列。
+ *   4. 新建成功（第 3 步真的寫入）時記下 bound_ref。
+ * 重送冪等：票已用過、但 bound_ref 等於這次的 ref、仍在原有效期內、連結與產品仍有效、而且這個 ref 仍綁著票上的同一個人
+ * → 回同樣的成功（created:true，replayed:true），什麼都不寫。換一個 ref、過期、綁定已被解除或改綁 → null。
+ * 條件不符（不存在、過期、已用、別條連結、連結撤銷、產品停用）一律回 null，呼叫端不得區分原因。
+ *
+ * @returns {Promise<null
+ *   | {refTaken: true, productId: string}
+ *   | {refTaken: false, created: boolean, replayed?: boolean, ref: string, status: string, productId: string}>}
+ */
+export async function bindWithIdentityTicket(env, { ticketHash, linkId, ref, now = Date.now() }) {
+  return withDb(env, async (db) => {
+    const [updated, selected, inserted] = await db.batch([
+      db
+        .prepare(
+          `UPDATE identity_bind_tickets SET used_at = ?3
+            WHERE ticket_hash = ?1 AND link_id = ?2 AND used_at IS NULL AND expires_at > ?3
+              AND EXISTS (SELECT 1 FROM links l JOIN products p ON p.product_id = l.product_id
+                           WHERE l.link_id = identity_bind_tickets.link_id AND l.status = 'active' AND p.disabled = 0)
+              AND (EXISTS (SELECT 1 FROM contacts c
+                            WHERE c.link_id = identity_bind_tickets.link_id AND c.line_user_id = identity_bind_tickets.line_user_id)
+                   OR NOT EXISTS (SELECT 1 FROM contacts c2
+                                   WHERE c2.link_id = identity_bind_tickets.link_id AND c2.external_contact_ref = ?4))`
+        )
+        .bind(ticketHash, linkId, now, ref),
+      db
+        .prepare(
+          `SELECT t.used_at AS used_at, t.expires_at AS expires_at, l.status AS link_status, l.product_id AS product_id,
+                  p.disabled AS product_disabled,
+                  (SELECT c.external_contact_ref FROM contacts c
+                    WHERE c.link_id = t.link_id AND c.line_user_id = t.line_user_id ORDER BY c.bound_at DESC LIMIT 1) AS existing_ref,
+                  (SELECT c2.status FROM contacts c2
+                    WHERE c2.link_id = t.link_id AND c2.line_user_id = t.line_user_id ORDER BY c2.bound_at DESC LIMIT 1) AS existing_status,
+                  t.bound_ref AS bound_ref,
+                  (SELECT c3.status FROM contacts c3
+                    WHERE c3.link_id = t.link_id AND c3.external_contact_ref = ?3 AND c3.line_user_id = t.line_user_id) AS replay_status
+             FROM identity_bind_tickets t JOIN links l ON l.link_id = t.link_id LEFT JOIN products p ON p.product_id = l.product_id
+            WHERE t.ticket_hash = ?1 AND t.link_id = ?2`
+        )
+        .bind(ticketHash, linkId, ref),
+      db
+        .prepare(
+          `INSERT INTO contacts (link_id, external_contact_ref, bot_id, line_user_id, status, bound_at, updated_at)
+           SELECT t.link_id, ?3, t.bot_id, t.line_user_id, 'bound', ?4, ?4 FROM identity_bind_tickets t
+            WHERE t.ticket_hash = ?1 AND t.link_id = ?2 AND changes() = 1
+              AND NOT EXISTS (SELECT 1 FROM contacts c WHERE c.link_id = t.link_id AND c.line_user_id = t.line_user_id)
+           ON CONFLICT (link_id, external_contact_ref) DO NOTHING`
+        )
+        .bind(ticketHash, linkId, ref, now),
+      db
+        .prepare(
+          `UPDATE identity_bind_tickets SET bound_ref = ?3
+            WHERE ticket_hash = ?1 AND link_id = ?2 AND used_at = ?4 AND bound_ref IS NULL AND changes() = 1`
+        )
+        .bind(ticketHash, linkId, ref, now),
+    ]);
+    const row = selected.results[0];
+    if (!row) return null;
+    const linkOk = row.link_status === "active" && row.product_disabled === 0;
+    if (updated.meta.changes !== 1) {
+      // 重送：同一張票、同一個 ref、原有效期內、綁定仍是票上的那個人 → 回同樣的成功
+      const replay = row.used_at !== null && row.bound_ref === ref && row.expires_at > now && linkOk
+        && row.replay_status !== null && row.replay_status !== undefined;
+      if (replay) return { refTaken: false, created: true, replayed: true, ref, status: row.replay_status, productId: row.product_id };
+      // 其他條件都成立卻沒搶到 → 只剩「ref 被別人占用」；票沒有被消耗
+      const stillValid = row.used_at === null && row.expires_at > now && row.link_status === "active" && row.product_disabled === 0;
+      return stillValid ? { refTaken: true, productId: row.product_id } : null;
+    }
+    if (row.existing_ref !== null && row.existing_ref !== undefined) {
+      return { refTaken: false, created: false, ref: row.existing_ref, status: row.existing_status, productId: row.product_id };
+    }
+    if (inserted.meta.changes !== 1) throw new Error("identity bind insert did not apply");
+    return { refTaken: false, created: true, ref, status: "bound", productId: row.product_id };
+  });
+}
+
 // ── 原子計數與旗標（M-01／M-02，migration 0004）──
 //
 // 缺 counters／flags 表（只套用到 0003）→ 查詢失敗 → BridgeDbError，呼叫端 fail-closed（不放行）。

@@ -6,6 +6,8 @@
  *   POST /bridge/v1/identity/verify            公開（以 ID token 為憑）：確認 Login channel 與 OA 同一個 Provider
  *   POST /bridge/v1/identity/exchange          公開（以 ID token 為憑）：發一次性身分碼，回產品登記的導回網址
  *   POST /bridge/v1/identity/token             連結金鑰＋identity:read：產品用身分碼換 external_contact_ref
+ *                                              （未綁定且金鑰有 contacts:bind → 另回一次性綁定票 bind_ticket）
+ *   POST /bridge/v1/identity/bind              連結金鑰＋identity:read＋contacts:bind：用綁定票把「證明過身分的 LINE 使用者」綁到產品給的 ref
  *
  * 安全性質：
  *   - 身分只來自「LINE 驗證成功的 ID token 的 sub」，不信任客戶端傳來的任何 userId；本地再比對 iss、aud、exp
@@ -20,6 +22,12 @@
  *     LINE 暫時不可用（502）與頁面本身（有設定才 200）無法完全隱藏。有限流（D1 原子計數，見下）
  *   - LINE Login 的 channel secret 以 AES-GCM 加密存 D1；不進回應、audit、log。缺金鑰 → 503，不降級
  *   - 稽核（identity_channel_set／identity_verified／identity_issued／identity_redeemed）只有 product_id、link_id、has_contact
+ *   - 自助註冊（migration 0009）：綁定票 `lmt_`：32 bytes CSPRNG、30 分鐘、單次、只存 SHA-256、綁連結與「證明過身分的 LINE 使用者」。
+ *     只在 exchange 時「未綁定、連結有 contacts:bind、是這個 OA 的 webhook 會員（加過好友）」才先寫待用列；
+ *     產品兌換身分碼時金鑰也要有 contacts:bind 才啟用。產品只給 ref，LM 不收客人的任何資料（ADR-001）。
+ *     bind：票錯一律 INVALID_TICKET；ref 被別人占用 → REF_TAKEN 且票不消耗；這位使用者已綁定 → 回既有 ref（created:false）。
+ *     成功後同一張票＋同一個 ref 在原有效期內重送 → 同樣的成功（冪等）；換 ref → INVALID_TICKET。
+ *     絕不覆蓋既有綁定。稽核 bind_via_identity 只有 product_id、link_id、outcome
  *   - 缺 0007 遷移 → 503 bridge_not_configured（公開端點回「未啟用」），不放行
  */
 import { sealSecret, openSecret, hasWebhookMember } from "../lm_service.js";
@@ -34,13 +42,16 @@ import { json, noContent, rateLimited, readJsonBody, mountPrefix, requireUser, r
 import {
   BridgeDbError, getIdentityChannel, putIdentityChannel, setIdentityVerified, deleteIdentityChannel,
   getIdentityTarget, getBoundContactByUser, createIdentityCode, consumeIdentityCode, writeAudit, takeToken,
+  createPendingBindTicket, activateBindTicket, bindWithIdentityTicket,
 } from "./db.js";
+import { CONTACT_REF_RE } from "./content.js";
 
 export const IDENTITY_ADMIN_PATH = "/bridge/v1/admin/identity";
 export const IDENTITY_PAGE_PREFIX = "/bridge/identity/";
 export const IDENTITY_VERIFY_PATH = "/bridge/v1/identity/verify";
 export const IDENTITY_EXCHANGE_PATH = "/bridge/v1/identity/exchange";
 export const IDENTITY_TOKEN_PATH = "/bridge/v1/identity/token";
+export const IDENTITY_BIND_PATH = "/bridge/v1/identity/bind";
 
 const BOT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const PRODUCT_KEY_RE = /^[a-z][a-z0-9]{1,15}$/;
@@ -51,6 +62,7 @@ const TO_RE = /^\/[A-Za-z0-9/_\-.?=&]{0,199}$/;
 /** 產品自己決定的 state（防 login CSRF；LM 原樣帶回，不解讀） */
 const STATE_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const IDENTITY_CODE_RE = /^lmi_[A-Za-z0-9_-]{43}$/;
+const BIND_TICKET_RE = /^lmt_[A-Za-z0-9_-]{43}$/;
 const MAX_ID_TOKEN_LENGTH = 4096;
 const MAX_CODE_ATTEMPTS = 3;
 
@@ -59,6 +71,7 @@ const MAX_CODE_ATTEMPTS = 3;
 const PUBLIC_RATE_IP = { cap: 30, windowMs: 60_000 };
 const PUBLIC_RATE_BOT = { cap: 300, windowMs: 60_000 };
 const TOKEN_RATE_LIMIT = { cap: 60, windowMs: 60_000 };
+const BIND_RATE_LIMIT = { cap: 30, windowMs: 60_000 };
 const ADMIN_RATE_LIMIT = { limit: 20, windowSec: 60 };
 
 /** LIFF 的名稱不可含 "LINE" 或類似字串 */
@@ -313,12 +326,27 @@ function buildReturnUrl(base, code, to, state) {
 async function issueCode(env, { linkId, botId, contact }) {
   for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++) {
     const code = randomToken("lmi_");
+    const codeHash = await sha256Hex(code);
     const created = await createIdentityCode(env, {
-      codeHash: await sha256Hex(code), linkId, botId, ref: contact ? contact.ref : null, status: contact ? contact.status : null,
+      codeHash, linkId, botId, ref: contact ? contact.ref : null, status: contact ? contact.status : null,
     });
-    if (created.created) return code;
+    if (created.created) return { code, codeHash };
   }
   return null;
+}
+
+/**
+ * 自助註冊的待用列：只有「未綁定、連結有 contacts:bind、是這個 OA 的 webhook 會員」才寫。
+ * 會員條件比照綁定碼流程（綁定碼必須由客人傳給 OA，也就是好友）：沒加過好友的 LINE 帳號不發票。
+ * 盡力而為：失敗（含缺 0009 遷移）只是不發票，身分流程照常。
+ */
+async function preparePendingTicket(env, { codeHash, linkId, botId, sub }) {
+  try {
+    if (!(await hasWebhookMember(env, botId, sub))) return;
+    await createPendingBindTicket(env, { codeHash, linkId, botId, lineUserId: sub });
+  } catch (err) {
+    console.error("[Identity] pending ticket failed:", err && err.message);
+  }
 }
 
 async function handleExchange(request, env) {
@@ -342,14 +370,17 @@ async function handleExchange(request, env) {
 
   // 查不到就當「沒有綁定」：絕不因此多給資料
   const contact = await getBoundContactByUser(env, { linkId: target.linkId, botId: auth.botId, lineUserId: auth.sub }).catch(() => null);
-  const code = await issueCode(env, { linkId: target.linkId, botId: auth.botId, contact });
-  if (!code) return bridgeError("INTERNAL", "Please retry");
+  const issued = await issueCode(env, { linkId: target.linkId, botId: auth.botId, contact });
+  if (!issued) return bridgeError("INTERNAL", "Please retry");
+  if (contact === null && target.linkScopes.includes("contacts:bind")) {
+    await preparePendingTicket(env, { codeHash: issued.codeHash, linkId: target.linkId, botId: auth.botId, sub: auth.sub });
+  }
 
   await audit(env, {
     actorType: "system", actorId: "identity_page", botId: auth.botId, action: "identity_issued",
     detail: { product_id: target.productId, link_id: target.linkId, has_contact: contact !== null },
   });
-  return json({ redirect_to: buildReturnUrl(target.identityReturnUris[0], code, to, state) }, 200);
+  return json({ redirect_to: buildReturnUrl(target.identityReturnUris[0], issued.code, to, state) }, 200);
 }
 
 // ── 產品：用身分碼換 ref ──
@@ -363,15 +394,62 @@ async function handleToken(request, env, principal) {
   const bad = () => bridgeError("INVALID_CODE", "Invalid or expired code");
   if (typeof body.code !== "string" || !IDENTITY_CODE_RE.test(body.code)) return bad();
 
-  const consumed = await consumeIdentityCode(env, { codeHash: await sha256Hex(body.code), linkId: principal.linkId });
+  const codeHash = await sha256Hex(body.code);
+  const consumed = await consumeIdentityCode(env, { codeHash, linkId: principal.linkId });
   if (!consumed) return bad();
+  const ticket = consumed.ref === null && principal.scopes.includes("contacts:bind")
+    ? await issueBindTicket(env, { codeHash, linkId: principal.linkId })
+    : null;
 
   await audit(env, {
     actorType: "service_key", actorId: principal.linkId, botId: principal.botId, action: "identity_redeemed",
     detail: { product_id: principal.productId, link_id: principal.linkId, has_contact: consumed.ref !== null },
   });
   const contact = consumed.ref !== null ? { external_contact_ref: consumed.ref, status: consumed.status ?? "bound" } : null;
-  return json({ link_id: principal.linkId, contact }, 200);
+  const payload = { link_id: principal.linkId, contact };
+  if (ticket) {
+    payload.bind_ticket = ticket.ticket;
+    payload.bind_ticket_expires_at = new Date(ticket.expiresAt).toISOString();
+  }
+  return json(payload, 200);
+}
+
+/** 啟用這個身分碼的綁定票（沒有待用列 → null）。失敗（含缺 0009 遷移）只是不發票 */
+async function issueBindTicket(env, { codeHash, linkId }) {
+  try {
+    const ticket = randomToken("lmt_");
+    const activated = await activateBindTicket(env, { codeHash, linkId, ticketHash: await sha256Hex(ticket) });
+    return activated ? { ticket, expiresAt: activated.expiresAt } : null;
+  } catch (err) {
+    console.error("[Identity] bind ticket failed:", err && err.message);
+    return null;
+  }
+}
+
+// ── 產品：用綁定票自助註冊 ──
+
+async function handleBind(request, env, principal) {
+  // identity:read 由 withLink 檢查；兩個 scope 都要有
+  if (!principal.scopes.includes("contacts:bind")) return bridgeError("SCOPE_DENIED", "Insufficient scope");
+  const limited = await limitOrNull(env, `idbind:${principal.linkId}`, BIND_RATE_LIMIT);
+  if (limited) return limited;
+
+  const body = await readJsonBody(request);
+  if (!body) return invalidRequest("Invalid JSON body");
+  const badTicket = () => bridgeError("INVALID_TICKET", "Invalid or expired ticket");
+  if (typeof body.bind_ticket !== "string" || !BIND_TICKET_RE.test(body.bind_ticket)) return badTicket();
+  const ref = body.external_contact_ref;
+  if (typeof ref !== "string" || !CONTACT_REF_RE.test(ref)) return invalidRequest("external_contact_ref must match ^[A-Za-z0-9_-]{8,64}$");
+
+  const result = await bindWithIdentityTicket(env, { ticketHash: await sha256Hex(body.bind_ticket), linkId: principal.linkId, ref });
+  if (!result) return badTicket();
+  const auditBase = { actorType: "service_key", actorId: principal.linkId, botId: principal.botId, action: "bind_via_identity" };
+  if (result.refTaken) {
+    await audit(env, { ...auditBase, result: "blocked", detail: { product_id: principal.productId, link_id: principal.linkId, outcome: "ref_taken" } });
+    return bridgeError("REF_TAKEN", "external_contact_ref is already bound to another LINE account");
+  }
+  await audit(env, { ...auditBase, detail: { product_id: principal.productId, link_id: principal.linkId, outcome: result.replayed ? "replayed" : result.created ? "created" : "existing" } });
+  return json({ contact: { external_contact_ref: result.ref, status: result.status }, created: result.created }, 200);
 }
 
 // ── 路由 ──
@@ -383,6 +461,9 @@ async function dispatch(request, env, pathname) {
   if (pathname === IDENTITY_EXCHANGE_PATH) return handleExchange(request, env);
   if (pathname === IDENTITY_TOKEN_PATH) {
     return request.method === "POST" ? withLink(handleToken, "identity:read")(request, env) : notFound();
+  }
+  if (pathname === IDENTITY_BIND_PATH) {
+    return request.method === "POST" ? withLink(handleBind, "identity:read")(request, env) : notFound();
   }
   return notFound();
 }

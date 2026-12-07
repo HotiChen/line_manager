@@ -16,6 +16,7 @@ import { LINK_SCOPES, FORBIDDEN_LINK_SCOPES } from '../../worker_src/bridge/scop
 import { CONTACT_REF_RE } from '../../worker_src/bridge/contacts.js';
 import { generateBindCode, formatBindCode, normalizeBindCode, BIND_CODE_TTL_MS } from '../../worker_src/bridge/binding.js';
 import { validateNotification } from '../../worker_src/bridge/notify.js';
+import { BIND_TICKET_TTL_MS } from '../../worker_src/bridge/db.js';
 import { signEvent } from '../../worker_src/bridge/events.js';
 import { handleBridge } from '../../worker_src/bridge/index.js';
 
@@ -139,6 +140,27 @@ describe('規格與程式常數一致', () => {
         assert.match(op.description, /48 小時/);
         assert.match(op.description, /預設拒絕/);
         assert.equal(BIND_CODE_TTL_MS, 48 * 60 * 60 * 1000);
+    });
+
+    it('自助註冊：/identity/bind 要 identity:read 與 contacts:bind；token 的 bind_ticket 選填且格式與 bind 請求相同；30 分鐘', () => {
+        const op = spec.paths['/bridge/v1/identity/bind'].post;
+        assert.equal(op['x-status'], 'implemented');
+        assert.equal(op['x-scope'], 'identity:read');
+        assert.deepEqual(sorted(op['x-scopes-required']), ['contacts:bind', 'identity:read']);
+        for (const sc of op['x-scopes-required']) assert.ok(schemas.Scope.enum.includes(sc), sc);
+        const req = op.requestBody.content['application/json'].schema;
+        assert.deepEqual(sorted(req.required), ['bind_ticket', 'external_contact_ref']);
+        assert.equal(req.properties.external_contact_ref.$ref, '#/components/schemas/ContactRef');
+        const token = deref(spec, spec.paths['/bridge/v1/identity/token'].post.responses['200']).content['application/json'].schema;
+        assert.deepEqual(sorted(token.required), ['contact', 'link_id'], 'bind_ticket 是 add-only 的選填欄位');
+        assert.equal(token.properties.bind_ticket.pattern, req.properties.bind_ticket.pattern);
+        assert.equal(token.properties.bind_ticket_expires_at.format, 'date-time');
+        assert.match(op.description, /30 分鐘/);
+        assert.equal(BIND_TICKET_TTL_MS, 30 * 60 * 1000);
+        assert.match(op.description, /REF_TAKEN/);
+        assert.match(op.description, /重送冪等/);
+        assert.match(op.description, /login CSRF/);
+        assert.ok(op.responses['409']);
     });
 
     it('M-03：/link/authorize 的說明有「MUST」要求產品驗證 state（不可預測、綁定 session、回調時驗證），並說明同意頁顯示回調主機', () => {

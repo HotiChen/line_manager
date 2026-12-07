@@ -12,6 +12,7 @@ const EXPECTED_CODES = [
     'INVALID_KEY', 'LINK_REVOKED', 'SCOPE_DENIED', 'INVALID_CODE', 'INVALID_REQUEST',
     'CONTACT_NOT_BOUND', 'RECIPIENT_BLOCKED', 'OWNER_NOT_REACHABLE', 'INVALID_URL_DOMAIN', 'IN_PROGRESS',
     'IDEMPOTENCY_KEY_REUSE', 'NOT_FOUND', 'QUOTA_EXCEEDED', 'RATE_LIMITED', 'INTERNAL',
+    'INVALID_TICKET', 'REF_TAKEN',
 ];
 
 describe('ERROR_CODES / ERROR_DEFAULTS', () => {
@@ -22,7 +23,7 @@ describe('ERROR_CODES / ERROR_DEFAULTS', () => {
         assert.deepEqual([...ERROR_CODES].sort(), [...fromYaml].sort());
     });
 
-    it('15 個 code 全在，對照表每個 code 都有條目', () => {
+    it('17 個 code 全在，對照表每個 code 都有條目', () => {
         assert.deepEqual([...ERROR_CODES].sort(), [...EXPECTED_CODES].sort());
         assert.deepEqual(Object.keys(ERROR_DEFAULTS).sort(), [...EXPECTED_CODES].sort());
     });
@@ -32,6 +33,7 @@ describe('ERROR_CODES / ERROR_DEFAULTS', () => {
             INVALID_KEY: 401, LINK_REVOKED: 403, SCOPE_DENIED: 403, INVALID_CODE: 400, INVALID_REQUEST: 400,
             CONTACT_NOT_BOUND: 409, RECIPIENT_BLOCKED: 409, OWNER_NOT_REACHABLE: 409, INVALID_URL_DOMAIN: 422, IN_PROGRESS: 409,
             IDEMPOTENCY_KEY_REUSE: 422, NOT_FOUND: 404, QUOTA_EXCEEDED: 402, RATE_LIMITED: 429, INTERNAL: 500,
+            INVALID_TICKET: 400, REF_TAKEN: 409,
         };
         for (const [code, status] of Object.entries(expected)) assert.equal(ERROR_DEFAULTS[code].status, status, code);
     });

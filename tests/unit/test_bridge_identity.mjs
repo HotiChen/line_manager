@@ -512,7 +512,11 @@ describe('POST /bridge/v1/identity/token', () => {
         assert.deepEqual(r.body, { link_id: LNK, contact: { external_contact_ref: REF, status: 'bound' } });
         await d1.db.prepare('DELETE FROM contacts').run();
         const none = await redeem(codeFrom(await exchange()));
-        assert.deepEqual(none.body, { link_id: LNK, contact: null });
+        // 未綁定、連結與金鑰有 contacts:bind、是 OA 的會員 → 另有一次性綁定票（自助註冊，見 test_bridge_identity_bind.mjs）
+        const { bind_ticket: ticket, bind_ticket_expires_at: ticketExp, ...rest } = none.body;
+        assert.deepEqual(rest, { link_id: LNK, contact: null });
+        assert.match(ticket, /^lmt_[A-Za-z0-9_-]{43}$/);
+        assert.ok(Date.parse(ticketExp) > Date.now());
     });
 
     it('單次：第二次兌換 → 400 INVALID_CODE；並行兌換恰好一個成功', async () => {

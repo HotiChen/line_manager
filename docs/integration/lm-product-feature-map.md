@@ -94,6 +94,7 @@ Rich Menu 的區塊、Flex 的按鈕、Quick Reply 的按鈕、Imagemap 的區�
 | ④ `lm:` postback | ⏳ v1.1 A | LM 開發(範圍小)；同時拿掉現在那句「已收到您的操作」 |
 | ⑤ `px:ip:` postback | ⏳ v1.1 B | LM 與 IP 都要開發，並做安全審查 |
 | ② 客人專屬頁 | ⏳ v1.1 C | LM 與 IP 都要開發；攝影師要先建一個 LINE Login channel |
+| ② 新好友自助註冊（「我的帳號」） | ✅ LM 已實作（v1.1 §C.5） | 同 ② 的 LIFF 網址，`to` 指向 IP 註冊頁；未綁定時 LM 多給一次性綁定票，IP 收資料、建客人卡後呼叫 `POST /identity/bind`。**客人資料只在 IP**，LM 只收 ref；連結要有 `identity:read`＋`contacts:bind`；需遷移 0009 |
 
 ---
 

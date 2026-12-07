@@ -138,6 +138,27 @@ X-LM-Signature: v1=<hex(HMAC-SHA256(event_signing_secret, "<timestamp>.<raw body
 - 產品回調頁要設 `Referrer-Policy: no-referrer`，換完碼後立即導向不含 `code` 的網址(和 v1 授權碼的 MUST 相同)。
 - LM 不回傳也不記錄 userId；稽核只記 `link_id`、結果、時間。
 
+### C.5 新好友自助註冊（add-only，已實作；遷移 0009）
+給「加了好友、但產品裡還沒有客人卡」的人：從 Rich Menu「我的帳號」進來，在產品當場填自己的資料，一次完成註冊與綁定。
+LM 仍然只管 LINE 管道：**客人的姓名、電話等只進產品，LM 只收產品自己產生的 ref**（ADR-001）。
+```
+POST /identity/token（同上）→ contact 為 null、且金鑰（∩連結）有 contacts:bind、且這個 LINE 帳號是 OA 的 webhook 會員（加過好友）
+  → 200 {"link_id", "contact": null, "bind_ticket": "lmt_…", "bind_ticket_expires_at": "<30 分鐘後>"}
+產品讓客人填資料、建立客人卡與 ref
+POST /bridge/v1/identity/bind  (scope：identity:read ＋ contacts:bind)
+  {"bind_ticket": "lmt_…", "external_contact_ref": "<產品的 ref>"}
+  → 200 {"contact": {"external_contact_ref", "status"}, "created": true|false}
+```
+- 票：32 bytes CSPRNG、30 分鐘、單次、只存雜湊、綁連結與證明過身分的 LINE 帳號。錯票一律 `400 INVALID_TICKET`。
+- 重送冪等：`created:true` 之後同一張票＋同一個 ref 在原 30 分鐘內重送 → 同樣的 200（不重複綁定；前提是那個 ref 仍綁著同一人）。換 ref、過期、已解除或改綁 → `INVALID_TICKET`；`created:false` 之後重送也是 `INVALID_TICKET` → 產品重新走身分流程即可。
+- 這個 LINE 帳號在這條連結下已經綁定（例如中途用綁定碼綁好）→ 票被消耗、`created:false`，回**既有**的 ref（產品改用它）。
+- ref 已綁定別的 LINE 帳號 → `409 REF_TAKEN`，票不消耗、不覆蓋。
+- 票只發給 OA 的 webhook 會員：比照綁定碼（客人要能傳訊息給 OA，也就是好友）。LM 不知道 LIFF 使用者此刻是否封鎖 OA；綁定先記 `bound`，之後的 unfollow／follow 照常更新。
+- 稽核 `bind_via_identity`：只有 `product_id`、`link_id`、`outcome`（created／replayed／existing／ref_taken）。
+- **login CSRF 與註冊**：Rich Menu 是固定按鈕，帶不了 per-session state。攻擊者若讓受害者在 60 秒內打開攻擊者自己的導回網址，受害者填的資料會綁到攻擊者的 LINE；
+  攻擊者拿不到任何既有資料（票只能綁新 ref、絕不覆蓋），但之後寄給這張客人卡的通知會到攻擊者手上。產品 MUST：註冊頁不顯示任何既有資料；
+  自助註冊的客人卡在攝影師確認前不寄含私人內容的通知（殘餘風險）。可行的低成本加強：產品在「客人卡第一次要寄私人內容」前，由攝影師在後台按一次確認。
+
 ### C.3 平台限制(重要)
 LINE userId 是**依 Provider 區分**的：同一個人在不同 Provider 底下的 userId 不同。綁定時 LM 存的是「OA 所屬 Provider」底下的 userId，所以 **LIFF 必須和該 OA 在同一個 Provider 底下**，換出來的身分才對得上。見 Q1 與 C.4。
 
@@ -196,7 +217,7 @@ Authorization: Bearer <連結金鑰>          (需要 segments:write)
 
 ## E. 錯誤碼
 
-不新增錯誤碼。`/contacts/{ref}/segment` 使用 v1 既有的 `INVALID_KEY`、`LINK_REVOKED`、`SCOPE_DENIED`、`INVALID_REQUEST`、`CONTACT_NOT_BOUND`、`RECIPIENT_BLOCKED`、`RATE_LIMITED`、`INTERNAL`。`/identity/token` 使用 v1 既有的 `INVALID_KEY`、`LINK_REVOKED`、`SCOPE_DENIED`、`INVALID_CODE`、`INVALID_REQUEST`、`RATE_LIMITED`、`INTERNAL`。事件轉發是 LM 呼叫產品，產品不需要處理 LM 的錯誤碼。
+§C.5 自助註冊新增兩個錯誤碼（只增）：`INVALID_TICKET`（400）、`REF_TAKEN`（409）。其餘不新增：`/contacts/{ref}/segment` 使用 v1 既有的 `INVALID_KEY`、`LINK_REVOKED`、`SCOPE_DENIED`、`INVALID_REQUEST`、`CONTACT_NOT_BOUND`、`RECIPIENT_BLOCKED`、`RATE_LIMITED`、`INTERNAL`。`/identity/token` 使用 v1 既有的 `INVALID_KEY`、`LINK_REVOKED`、`SCOPE_DENIED`、`INVALID_CODE`、`INVALID_REQUEST`、`RATE_LIMITED`、`INTERNAL`。事件轉發是 LM 呼叫產品，產品不需要處理 LM 的錯誤碼。
 
 ## F. 產品端 MUST(新增部分)
 

@@ -173,6 +173,39 @@ describe('LM-3A：LINE userId 不外流', () => {
         assert.ok(uses >= 2 && uses <= 3, `auth.sub 使用次數 ${uses}`);
     });
 
+    it('自助註冊（0009）：LINE userId 只存在 contacts 與 identity_bind_tickets 兩張表；綁定票的函式不讀出 line_user_id', () => {
+        const migrations = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql'));
+        const withUser = [];
+        for (const f of migrations) {
+            const sql = readFileSync(join(ROOT, 'migrations', f), 'utf8').replace(/--.*$/gm, '');
+            for (const m of sql.matchAll(/CREATE TABLE (\w+) \(([\s\S]*?)\);/g)) if (/line_user_id/.test(m[2])) withUser.push(m[1]);
+            assert.doesNotMatch(sql.replace(/CREATE TABLE \w+ \([\s\S]*?\);/g, ''), /ADD COLUMN \w*user/i, f);
+        }
+        assert.deepEqual(withUser.sort(), ['contacts', 'identity_bind_tickets']);
+        const src = readFileSync(join(SRC, 'bridge', 'db.js'), 'utf8');
+        const section = src.slice(src.indexOf('export async function createPendingBindTicket'), src.indexOf('// ── 原子計數與旗標'));
+        assert.ok(section.includes('bindWithIdentityTicket') && section.includes('activateBindTicket'));
+        // 回傳物件裡沒有 userId
+        for (const m of section.matchAll(/return \{[^}]*\}/g)) assert.doesNotMatch(m[0], /user/i, m[0]);
+        // SELECT 的選取清單（第一個 FROM 之前）沒有 line_user_id
+        for (const m of section.matchAll(/`\s*SELECT[\s\S]*?`/g)) assert.doesNotMatch(m[0].slice(0, m[0].search(/\bFROM\b/)), /line_user_id/);
+    });
+
+    it('自助註冊：createPendingBindTicket、activateBindTicket、bindWithIdentityTicket 只有 identity.js 在用；identity.js 不把 sub 放進回應、稽核、log', () => {
+        for (const f of walk(SRC)) {
+            if (f.endsWith('/bridge/db.js') || f.endsWith('/bridge/identity.js')) continue;
+            assert.doesNotMatch(code(f), /createPendingBindTicket|activateBindTicket|bindWithIdentityTicket/, relative(ROOT, f));
+        }
+        const src = code(join(SRC, 'bridge', 'identity.js'));
+        assert.match(src, /bindWithIdentityTicket/);
+        assert.equal((src.match(/writeAudit\(/g) || []).length, 1, 'identity.js 的稽核一律經 audit()（上面的掃描才看得到）；writeAudit 只在 audit() 之內');
+        // handleBind 不讀 body 裡任何 userId 欄位
+        const bindFn = src.slice(src.indexOf('async function handleBind'), src.indexOf('// ── 路由 ──'));
+        assert.ok(bindFn.length > 200);
+        assert.doesNotMatch(bindFn, /body\.(line_?user_?id|user_?id|userId|sub)\b/i);
+        assert.doesNotMatch(bindFn, /\bsub\b|lineUserId/);
+    });
+
     it('getContactForSend 只有 notify.js 在用（其他 bridge 檔案與 LM 核心都不用）', () => {
         for (const f of walk(SRC)) {
             if (f.endsWith('/bridge/db.js') || f.endsWith('/bridge/notify.js')) continue;

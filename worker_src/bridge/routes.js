@@ -26,7 +26,7 @@ const CONTACTS_ROOT = "/bridge/v1/contacts";
 
 /** LINE 身分（LM-4C，由 identity.js 處理）：公開頁、公開的 verify／exchange、產品用的 token、後台的設定 */
 const IDENTITY_PAGE_ROOT = "/bridge/identity";
-const IDENTITY_V1_PATHS = new Set(["/bridge/v1/identity/verify", "/bridge/v1/identity/exchange", "/bridge/v1/identity/token", "/bridge/v1/admin/identity"]);
+const IDENTITY_V1_PATHS = new Set(["/bridge/v1/identity/verify", "/bridge/v1/identity/exchange", "/bridge/v1/identity/token", "/bridge/v1/identity/bind", "/bridge/v1/admin/identity"]);
 
 /** 受限通知端點（LM-3B，由 notify.js 處理；精確比對，/messages/ 之下沒有任何端點） */
 export const NOTIFY_PATH = "/bridge/v1/messages";
@@ -45,7 +45,7 @@ export function isNotifyOwnerRoute(pathname) {
 }
 
 /**
- * 是否為 LINE 身分路由（LM-4C）：/bridge/identity/{botId}（公開頁）、/bridge/v1/identity/{verify|exchange|token}、/bridge/v1/admin/identity。
+ * 是否為 LINE 身分路由（LM-4C）：/bridge/identity/{botId}（公開頁）、/bridge/v1/identity/{verify|exchange|token|bind}、/bridge/v1/admin/identity。
  * 精確比對，/bridge/identity 本身與其他子路徑都不算。
  *
  * @param {string} pathname

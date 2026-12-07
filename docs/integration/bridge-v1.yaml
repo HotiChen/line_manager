@@ -475,6 +475,10 @@ paths:
         **產品永遠拿不到 LINE userId。** `to` 是產品自己的相對路徑（`^/[A-Za-z0-9/_\-.?=&]{0,199}$`，不可以 `//` 開頭），LM 原樣帶回、不解讀；產品要再驗證一次，避免開放轉址。
         身分碼：60 秒、只能用一次、只存雜湊、必須用「發碼那條連結」的金鑰兌換；第二次使用、過期、別條連結、格式不對、不存在 → 一律 `INVALID_CODE`（同一種回應）。
         `contact` 為 `null`：這個 LINE 帳號在這條連結下沒有綁定 —— 產品應引導客人先綁定，不要自己猜是誰。
+        **自助註冊（add-only）**：`contact` 為 `null`、金鑰（與連結）同時有 `contacts:bind`、而且這個 LINE 帳號是官方帳號的好友
+        （LM 收過它的 webhook 事件）時，回應另外帶 `bind_ticket`（`lmt_` + 43 字元）與 `bind_ticket_expires_at`（30 分鐘後）。
+        產品讓客人當場填自己的資料、建立自己的客戶代號後，以 `POST /bridge/v1/identity/bind` 綁定。其餘情形這兩個欄位**不存在**（不是 `null`）。
+        沒有票時（不是好友、缺 `contacts:bind`、資料庫未套用遷移 0009）產品照舊引導客人先綁定；不是好友的客人可先加好友並傳任一則訊息再試。
         產品的回調頁要設 `Referrer-Policy: no-referrer`，換完碼立即導向不含 `code` 的網址。
         **login CSRF**：攻擊者可能把「自己的」導回網址（含他的身分碼）丟給受害者，讓受害者的瀏覽器登入成攻擊者。
         產品若從自己的網頁發起（例如「用 LINE 開啟」），在 LIFF 網址加 `s=<隨機 state>`，LM 會原樣帶回成 `state=…`，產品必須和自己 cookie 裡的比對。
@@ -511,11 +515,84 @@ paths:
                     properties:
                       external_contact_ref: { $ref: '#/components/schemas/ContactRef' }
                       status: { type: string, enum: [bound] }
+                  bind_ticket:
+                    type: string
+                    pattern: '^lmt_[A-Za-z0-9_-]{43}$'
+                    description: 只在 `contact` 為 `null` 且金鑰有 `contacts:bind` 時出現；一次性、30 分鐘，只給 `POST /identity/bind` 用
+                  bind_ticket_expires_at: { type: string, format: date-time, description: 與 `bind_ticket` 同時出現 }
         '400':
           description: "INVALID_CODE（碼不存在、已用過、過期、屬於別條連結、格式不對），或 INVALID_REQUEST（本文不是 JSON）"
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '401': { $ref: '#/components/responses/InvalidKey' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /bridge/v1/identity/bind:
+    post:
+      tags: [identity]
+      summary: 用綁定票自助註冊（新好友把自己綁到產品新建的客戶代號）
+      description: |
+        已上線（需 `BRIDGE_ENABLED=1`、遷移 0009）。`bind_ticket` 來自 `POST /identity/token` 的回應（只在 `contact` 為 `null` 時才有）。
+        產品自己保存客人填的資料（姓名、電話等）並決定 `external_contact_ref`；**LM 只收票與 ref，不收客人的任何資料**（ADR-001：CRM 只在產品）。
+        LM 把「當初證明身分的那個 LINE 帳號」綁到這個 ref，語意與綁定碼完成綁定相同（`contacts` 同一列、狀態 `bound`、之後封鎖／解除封鎖照常更新）。
+        請求裡的任何 userId 一律忽略；回應、稽核、log 都沒有 LINE userId。
+
+        - 票：30 分鐘、只能用一次、只存雜湊、綁這條連結與那個 LINE 帳號。不存在、已用過、過期、別條連結、格式不對 → 一律 `400 INVALID_TICKET`。
+        - **重送冪等**：`created: true` 成功之後，用**同一張票＋同一個 `external_contact_ref`** 再送（例如產品沒收到回應），在票的原有效期（30 分鐘）內
+          會得到同樣的 `200 {contact:{external_contact_ref, status}, created: true}`，不重複綁定。條件是這個 ref 仍綁著同一個 LINE 帳號；
+          已過期、已解除綁定或改綁、或換了另一個 ref → `INVALID_TICKET`。`created: false` 之後重送一律 `INVALID_TICKET`：產品重新走一次身分流程即可
+          （`/identity/token` 會直接回已綁定的 ref）。
+        - 這個 LINE 帳號在這條連結下**已經有綁定**（例如在拿票與送出之間用綁定碼綁好了）：票被消耗、不新增綁定，回 `200`、`created: false`、
+          `contact` 是他**既有**的 ref（不是這次送的；產品應改用它）。既有綁定若是 `blocked`（客人封鎖了官方帳號），`status` 回 `blocked`。
+        - `external_contact_ref` 已綁定**另一個** LINE 帳號 → `409 REF_TAKEN`，票**不**消耗、不覆蓋（這裡沒有 allow_rebind）；換一個 ref 再送即可。
+        - 封鎖：LM 無法即時得知 LIFF 使用者目前是否封鎖了官方帳號；票只發給 webhook 會員（好友），綁定一律先記成 `bound`，
+          之後的 unfollow／follow 事件照常更新狀態（與綁定碼流程相同）。新 ref 沒有分眾，所以不需要重新計算 Rich Menu。
+        - login CSRF（固定的 Rich Menu 入口）：攻擊者若讓受害者在 60 秒內打開「攻擊者自己的」導回網址，受害者填的資料會綁到**攻擊者**的 LINE。
+          攻擊者拿不到任何既有資料（票只會綁新 ref），但之後寄給這張客人卡的通知會送到攻擊者。產品 MUST：註冊頁不顯示任何既有資料；
+          自助註冊的客人卡在攝影師確認之前不寄送含私人內容的通知。
+        - 每條連結每分鐘 30 次（`RATE_LIMITED` ＋ `Retry-After`）。
+      x-status: implemented
+      x-scope: identity:read
+      x-scopes-required: [identity:read, contacts:bind]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bind_ticket, external_contact_ref]
+              properties:
+                bind_ticket: { type: string, pattern: '^lmt_[A-Za-z0-9_-]{43}$' }
+                external_contact_ref: { $ref: '#/components/schemas/ContactRef' }
+      responses:
+        '200':
+          description: "已綁定（`created: true` 新綁定；`false` 這個 LINE 帳號原本就有綁定，回他既有的 ref）"
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [contact, created]
+                additionalProperties: false
+                properties:
+                  contact:
+                    type: object
+                    required: [external_contact_ref, status]
+                    additionalProperties: false
+                    properties:
+                      external_contact_ref: { $ref: '#/components/schemas/ContactRef' }
+                      status: { type: string, enum: [bound, blocked], description: "新綁定一律 `bound`；`blocked` 只會出現在 `created: false`" }
+                  created: { type: boolean }
+        '400':
+          description: "INVALID_TICKET（票不存在、已用過、過期、屬於別條連結、格式不對），或 INVALID_REQUEST（本文不是 JSON、external_contact_ref 不合格式）"
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/InvalidKey' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: REF_TAKEN：這個 ref 已綁定另一個 LINE 帳號；票沒有被消耗
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
@@ -971,10 +1048,12 @@ components:
                 - LINK_REVOKED
                 - SCOPE_DENIED
                 - INVALID_CODE
+                - INVALID_TICKET
                 - INVALID_REQUEST
                 - CONTACT_NOT_BOUND
                 - RECIPIENT_BLOCKED
                 - OWNER_NOT_REACHABLE
+                - REF_TAKEN
                 - INVALID_URL_DOMAIN
                 - IN_PROGRESS
                 - IDEMPOTENCY_KEY_REUSE
