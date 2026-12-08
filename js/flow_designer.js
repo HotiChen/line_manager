@@ -2,6 +2,7 @@
 // LINE Bot 視覺化流程設計器
 
 import { existingChoices, hasExistingSource, EXISTING_SOURCES, BUILDER_PAGES, builderKindFor, builderUrl } from './flow_add_menu.js';
+import { NEW_AREA_TARGETS, toMenuRect, newAreaProblem, validateNewAreas } from '../helper/richmenu_area_draw.js';
 import { apiBase, liffId as configLiffId } from '../env/config.js';
 import { getUserId, setUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
@@ -37,7 +38,7 @@ const FD_ALLOWED = new Set([
     'updateMessageType', 'updateMessageContent', 'addSequenceMessage', 'updateSequenceDelay', 'updateNodeKeyword',
     'updateNodeMatchType', 'updateNodeDelay', 'updateNodeTagOperation', 'updateNodeTags', 'reloadData',
     'drawRichmenuButtons', 'drawImagemapAreas', 'startConnectionDrag', 'writeBackRichmenu', 'resetRichmenuFromLine', 'openRichmenuEditor', 'openBuilder',
-    'writeBackImagemap', 'resetImagemapFromLine',
+    'writeBackImagemap', 'resetImagemapFromLine', 'drawRichmenuAreas',
 ]);
 
 function fdArgs(el, event) {
@@ -710,7 +711,8 @@ export class FlowDesigner {
         // 右鍵選單
         this.container.addEventListener('contextmenu', (e) => {
             e.preventDefault();
-            this.showContextMenu(e.clientX, e.clientY);
+            const nodeEl = e.target.closest('.flow-node');
+            this.showContextMenu(e.clientX, e.clientY, nodeEl ? nodeEl.id : null);
         });
 
         // 畫布點擊（點擊空白處隱藏側邊欄）
@@ -842,7 +844,7 @@ export class FlowDesigner {
     /**
      * 顯示右鍵選單
      */
-    showContextMenu(x, y) {
+    showContextMenu(x, y, nodeId = null) {
         // 移除舊選單
         const oldMenu = document.querySelector('.context-menu');
         if (oldMenu) oldMenu.remove();
@@ -861,6 +863,17 @@ export class FlowDesigner {
         // 儲存畫布座標供節點創建使用
         menu.dataset.canvasX = canvasX;
         menu.dataset.canvasY = canvasY;
+
+        // 右鍵點在已載入的 Rich Menu 節點上：可以在圖上畫新框（Tim 2026-12-08）
+        const rmNode = nodeId ? this.nodes.find(n => n.id === nodeId) : null;
+        if (this._canDrawRichmenuAreas(rmNode)) {
+            const drawItem = this._contextMenuItem('bi-bounding-box', '#e74c3c', '畫新框框（接新節點）');
+            drawItem.onclick = () => { menu.remove(); this.drawRichmenuAreas(rmNode.id); };
+            menu.appendChild(drawItem);
+            const d = document.createElement('div');
+            d.className = 'context-menu-divider';
+            menu.appendChild(d);
+        }
 
         // ✨ 添加視圖控制區塊
         const viewHeader = document.createElement('div');
@@ -3310,6 +3323,10 @@ export class FlowDesigner {
                 <button class="btn btn-sm btn-outline-primary w-100 mt-2" title="在新分頁打開 Rich Menu 編輯器並選好這個選單（新增按鈕、換圖、改範圍）"
                         data-fd-click="openRichmenuEditor" data-fd-args='["${node.id}"]'>
                     <i class="bi bi-pencil-square"></i> 到編輯器修改（新增按鈕、換圖）
+                </button>
+                <button class="btn btn-sm btn-outline-danger w-100 mt-2" title="在選單圖上畫新的框，每個框接一個新節點"
+                        data-fd-click="drawRichmenuAreas" data-fd-args='["${node.id}"]'>
+                    <i class="bi bi-bounding-box"></i> 在圖上畫新框框
                 </button>
                 <div class="mt-2 d-flex gap-2">
                     <button class="btn btn-sm btn-primary flex-fill" title="把畫布上改接的按鈕寫進 LINE 的 Rich Menu"
@@ -5801,6 +5818,260 @@ export class FlowDesigner {
         return aliases;
     }
 
+    _canDrawRichmenuAreas(node) {
+        return !!(node && node.type === NodeTypes.RICHMENU && node.data.richmenuId && Array.isArray(node.data.buttons)
+            && typeof node.data.imageUrl === 'string' && /^(blob:|https:)/.test(node.data.imageUrl));
+    }
+
+    /**
+     * 在 Rich Menu 圖上畫新框，每個框當場選要接什麼（關鍵字／Flex／網址／另一個選單），
+     * 確定後在畫布上建節點、從新框的紅點接過去。要按「寫回 Rich Menu」才會到 LINE。
+     */
+    async drawRichmenuAreas(nodeId) {
+        const node = this.nodes.find(n => n.id === nodeId);
+        if (!this._canDrawRichmenuAreas(node)) { toast.warning('請先載入一個 Rich Menu'); return; }
+        const size = node.data.size || { width: 2500, height: 1686 };
+        const drawn = [];
+
+        // 選單用的清單（Flex、選單、關鍵字）先載好
+        for (const type of ['message_flex', 'richmenu', 'keyword']) {
+            const src = EXISTING_SOURCES[type];
+            if (!Array.isArray(dataLoader.cache[src.cacheKey])) {
+                try { await dataLoader[src.loader](); } catch { /* 載入函式自己會提示 */ }
+            }
+        }
+
+        const { bsModal, body, footer } = this._createDomModal('在 Rich Menu 上畫新框框', 'bi-bounding-box text-danger', 'modal-xl');
+        const hint = document.createElement('div');
+        hint.className = 'small text-muted mb-2';
+        hint.textContent = '在圖上按住拖拉畫框。灰色是原本的格，綠色是新畫的。每個新框在下面選要接什麼，確定後再按「寫回 Rich Menu」才會到 LINE。';
+        body.appendChild(hint);
+
+        const stage = document.createElement('div');
+        stage.style.cssText = 'position: relative; user-select: none; touch-action: none;';
+        const img = document.createElement('img');
+        img.src = node.data.imageUrl;
+        img.alt = node.data.name || 'Rich Menu';
+        img.style.cssText = 'width: 100%; height: auto; display: block; border: 1px solid #ddd; border-radius: 4px;';
+        img.draggable = false;
+        const canvas = document.createElement('canvas');
+        canvas.style.cssText = 'position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair;';
+        stage.append(img, canvas);
+        body.appendChild(stage);
+
+        const list = document.createElement('div');
+        list.className = 'mt-3';
+        body.appendChild(list);
+        const errorBox = document.createElement('div');
+        errorBox.className = 'alert alert-danger small mt-2 d-none';
+        body.appendChild(errorBox);
+
+        const keywordList = document.createElement('datalist');
+        keywordList.id = `rm-draw-kw-${node.id}`;
+        for (const c of existingChoices('keyword', dataLoader.cache)) {
+            const o = document.createElement('option');
+            o.value = c.value;
+            keywordList.appendChild(o);
+        }
+        body.appendChild(keywordList);
+
+        const scale = () => (img.clientWidth > 0 ? img.clientWidth / size.width : 0);
+        let dragStart = null;
+        let dragNow = null;
+
+        const paint = () => {
+            const s = scale();
+            canvas.width = img.clientWidth;
+            canvas.height = img.clientHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            const box = (b, stroke, fill, label) => {
+                ctx.fillStyle = fill;
+                ctx.fillRect(b.x * s, b.y * s, b.width * s, b.height * s);
+                ctx.strokeStyle = stroke;
+                ctx.lineWidth = 2;
+                ctx.strokeRect(b.x * s, b.y * s, b.width * s, b.height * s);
+                if (label) {
+                    ctx.fillStyle = stroke;
+                    ctx.font = 'bold 14px sans-serif';
+                    ctx.textBaseline = 'top';
+                    ctx.fillText(label, b.x * s + 6, b.y * s + 6);
+                }
+            };
+            node.data.buttons.forEach((b, i) => b.bounds && box(b.bounds, '#7f8c8d', 'rgba(127,140,141,0.15)', String(i + 1)));
+            drawn.forEach((a, i) => box(a.bounds, '#27ae60', 'rgba(39,174,96,0.2)', `新${i + 1}`));
+            if (dragStart && dragNow) {
+                const r = toMenuRect(dragStart, dragNow, s, size);
+                const bad = newAreaProblem(r, [...node.data.buttons.map(b => b.bounds), ...drawn.map(a => a.bounds)].filter(Boolean), size);
+                if (r) box(r, bad ? '#e74c3c' : '#27ae60', bad ? 'rgba(231,76,60,0.15)' : 'rgba(39,174,96,0.1)');
+            }
+        };
+
+        const point = (e) => {
+            const rect = canvas.getBoundingClientRect();
+            return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        };
+        canvas.addEventListener('pointerdown', (e) => {
+            dragStart = point(e);
+            dragNow = dragStart;
+            canvas.setPointerCapture(e.pointerId);
+        });
+        canvas.addEventListener('pointermove', (e) => {
+            if (!dragStart) return;
+            dragNow = point(e);
+            paint();
+        });
+        canvas.addEventListener('pointerup', (e) => {
+            if (!dragStart) return;
+            const r = toMenuRect(dragStart, point(e), scale(), size);
+            dragStart = null;
+            dragNow = null;
+            const others = [...node.data.buttons.map(b => b.bounds), ...drawn.map(a => a.bounds)].filter(Boolean);
+            const bad = newAreaProblem(r, others, size);
+            if (bad) {
+                // 單純點一下（沒拖）不提示
+                if (r && (r.width > 5 || r.height > 5)) toast.warning(bad);
+            } else {
+                drawn.push({ bounds: r, target: { type: 'keyword', value: '' } });
+                renderList();
+            }
+            paint();
+        });
+        img.addEventListener('load', paint);
+        if (img.complete) paint();
+
+        const renderList = () => {
+            list.replaceChildren();
+            errorBox.classList.add('d-none');
+            if (drawn.length === 0) {
+                const p = document.createElement('div');
+                p.className = 'text-muted small';
+                p.textContent = '還沒畫新框。';
+                list.appendChild(p);
+            }
+            drawn.forEach((area, i) => {
+                const row = document.createElement('div');
+                row.className = 'd-flex gap-2 align-items-center mb-2';
+                const name = document.createElement('span');
+                name.className = 'badge bg-success';
+                name.textContent = `新${i + 1}`;
+
+                const typeSel = document.createElement('select');
+                typeSel.className = 'form-select form-select-sm';
+                typeSel.style.maxWidth = '180px';
+                for (const t of NEW_AREA_TARGETS) {
+                    const o = document.createElement('option');
+                    o.value = t.type;
+                    o.textContent = t.label;
+                    typeSel.appendChild(o);
+                }
+                typeSel.value = area.target.type;
+                typeSel.onchange = () => { area.target = { type: typeSel.value, value: '' }; renderList(); };
+
+                const spec = NEW_AREA_TARGETS.find(t => t.type === area.target.type);
+                let valueEl;
+                if (spec.input === 'select') {
+                    valueEl = document.createElement('select');
+                    valueEl.className = 'form-select form-select-sm';
+                    const blank = document.createElement('option');
+                    blank.value = '';
+                    blank.textContent = `選一個${spec.label}…`;
+                    valueEl.appendChild(blank);
+                    for (const c of existingChoices(spec.type, dataLoader.cache)) {
+                        if (spec.type === 'richmenu' && c.value === node.data.richmenuId) continue;
+                        const o = document.createElement('option');
+                        o.value = c.value;
+                        o.textContent = c.label;
+                        valueEl.appendChild(o);
+                    }
+                    valueEl.onchange = () => { area.target.value = valueEl.value; };
+                } else {
+                    valueEl = document.createElement('input');
+                    valueEl.type = 'text';
+                    valueEl.className = 'form-control form-control-sm';
+                    valueEl.placeholder = spec.placeholder || '';
+                    if (spec.type === 'keyword') valueEl.setAttribute('list', keywordList.id);
+                    valueEl.oninput = () => { area.target.value = valueEl.value; };
+                }
+                valueEl.value = area.target.value;
+
+                const del = document.createElement('button');
+                del.type = 'button';
+                del.className = 'btn btn-sm btn-outline-secondary';
+                del.title = '刪掉這個新框';
+                del.textContent = '✕';
+                del.onclick = () => { drawn.splice(i, 1); renderList(); paint(); };
+
+                row.append(name, typeSel, valueEl, del);
+                list.appendChild(row);
+            });
+            ok.textContent = drawn.length ? `建立 ${drawn.length} 個新框` : '建立新框';
+            ok.disabled = drawn.length === 0;
+        };
+
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'btn btn-secondary';
+        cancel.setAttribute('data-bs-dismiss', 'modal');
+        cancel.textContent = '取消';
+        const ok = document.createElement('button');
+        ok.type = 'button';
+        ok.className = 'btn btn-primary';
+        footer.append(cancel, ok);
+        ok.onclick = async () => {
+            const errors = validateNewAreas(drawn, node.data.buttons, size);
+            if (errors.length) {
+                errorBox.replaceChildren(...errors.map(er => { const d = document.createElement('div'); d.textContent = er.message; return d; }));
+                errorBox.classList.remove('d-none');
+                return;
+            }
+            ok.disabled = true;
+            await this._addRichmenuAreas(node, drawn);
+            bsModal.hide();
+        };
+        renderList();
+        bsModal.show();
+        // modal 打開後圖片才有寬度
+        setTimeout(paint, 300);
+    }
+
+    async _addRichmenuAreas(node, drawn) {
+        const knownKeywords = new Set(existingChoices('keyword', dataLoader.cache).map(c => c.value));
+        let k = 0;
+        for (const area of drawn) {
+            const index = node.data.buttons.length;
+            const spec = NEW_AREA_TARGETS.find(t => t.type === area.target.type);
+            const value = area.target.value.trim();
+            node.data.buttons.push({ id: `button_${index}`, label: `新框：${spec.label}`, bounds: area.bounds, action: null, isNew: true });
+            const target = this.addNode(spec.type, { x: node.position.x + 450, y: node.position.y + k * 140 }, true);
+            k++;
+            if (!target) continue;
+            if (spec.type === 'keyword') {
+                if (knownKeywords.has(value)) await this.selectKeyword(target.id, value);
+                else this.updateNodeKeyword(target.id, value);
+            } else if (spec.type === 'url') {
+                target.data.url = value;
+                target.data.label = `🔗 ${uriDisplayName({ type: 'uri', uri: value }, dataLoader.cache.productCatalog)}`;
+                const el = document.getElementById(target.id);
+                if (el) { el.remove(); this.renderNode(target); }
+            } else if (spec.type === 'message_flex') {
+                await this.selectFlex(target.id, value);
+            } else if (spec.type === 'richmenu') {
+                await this.selectRichmenu(target.id, value);
+            }
+            this.createEdge(node.id, `button_${index}`, target.id, 'input');
+        }
+        const el = document.getElementById(node.id);
+        if (el) {
+            el.remove();
+            this.renderNode(node);
+            this.updateConnectedEdges(node.id);
+        }
+        this.saveToLocalStorage();
+        if (this.selectedNode === node.id) this.showNodeProperties(node.id);
+        toast.success(`已加 ${drawn.length} 個新框。確認沒問題後，點選單節點按「寫回 Rich Menu」才會到 LINE`);
+    }
+
     /**
      * 把畫布上「Rich Menu 按鈕 → 節點」的改接寫回 LINE。
      * LINE 不能修改選單：後端會建新選單、搬圖、改別名／預設、改分眾規則，再刪舊的（richMenuId 會換）。
@@ -5841,7 +6112,7 @@ export class FlowDesigner {
             list.className = 'small';
             for (const c of plan.changes) {
                 const li = document.createElement('li');
-                li.textContent = `按鈕 ${c.index + 1}：${formatFlowActionLabel(c.before, catalog)} → ${formatFlowActionLabel(c.after, catalog)}`;
+                li.textContent = `按鈕 ${c.index + 1}：${c.before ? formatFlowActionLabel(c.before, catalog) : '（新框）'} → ${formatFlowActionLabel(c.after, catalog)}`;
                 list.appendChild(li);
             }
             body.appendChild(list);

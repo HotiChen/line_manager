@@ -384,6 +384,18 @@ export function planRichMenuWriteBack({ menuNodeId, buttons = [], nodes = [], ed
       return;
     }
     const target = out.length === 1 ? nodeMap.get(out[0].target) : null;
+    // 在 Flow Designer 新畫的框（還沒寫回 LINE）：沒有原動作，一定要接一個能當按鈕的節點
+    if (btn && btn.isNew) {
+      const r = target ? actionForFlowNode(target, { aliases }) : { error: '還沒接節點' };
+      if (r.error) {
+        errors.push({ index: i, message: `新框（按鈕 ${i + 1}）：${r.error}` });
+        areas.push({ bounds: btn.bounds, action: null });
+        return;
+      }
+      areas.push({ bounds: btn.bounds, action: r.action });
+      changes.push({ index: i, before: null, after: r.action });
+      return;
+    }
     if (!target || nodeMatchesAction(target, original) || sameAction(actionForFlowNode(target, { aliases }).action, original)) {
       areas.push({ bounds: btn.bounds, action: original });
       return;
@@ -434,7 +446,8 @@ export function findCurrentRichMenu({ richMenuId, alias, name } = {}, richmenus 
  * @returns {{changed: boolean, before: number, after: number}}
  */
 export function richMenuButtonsDiffer(buttons = [], areas = []) {
-  const a = (Array.isArray(buttons) ? buttons : []).map(b => stableJson({ bounds: b && b.bounds, action: b && b.action }));
+  // 還沒寫回的新框不在 LINE 上，不算「被別處改過」
+  const a = (Array.isArray(buttons) ? buttons : []).filter(b => !(b && b.isNew)).map(b => stableJson({ bounds: b && b.bounds, action: b && b.action }));
   const b = (Array.isArray(areas) ? areas : []).map(x => stableJson({ bounds: x && x.bounds, action: x && x.action }));
   return { changed: a.length !== b.length || a.some((v, i) => v !== b[i]), before: a.length, after: b.length };
 }
