@@ -271,6 +271,18 @@ export class FlowDataLoader {
      * loadKeywords
      * 載入關鍵字列表
      */
+    /** Quick Reply 範本（/quickreply/list → { data: [{ id, name, items }] }） */
+    async loadQuickReplies() {
+        if (Array.isArray(this.cache.quickReplies)) return this.cache.quickReplies;
+        try {
+            const data = await api.get('/quickreply/list', { showErrorToast: false });
+            this.cache.quickReplies = Array.isArray(data && data.data) ? data.data.filter(q => q && typeof q.id === 'string') : [];
+        } catch {
+            this.cache.quickReplies = [];
+        }
+        return this.cache.quickReplies;
+    }
+
     async loadKeywords() {
         if (this.cache.keywords) return this.cache.keywords;
         if (this.locks.keywords) return new Promise(resolve => setTimeout(() => resolve(this.loadKeywords()), 100));

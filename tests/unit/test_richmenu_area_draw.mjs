@@ -9,6 +9,7 @@ import {
     MIN_AREA_SIZE,
     NEW_AREA_TARGETS,
     NEW_BLANK,
+    buttonKeywordName,
     toMenuRect,
     newAreaProblem,
     newAreaTargetProblem,
@@ -55,8 +56,8 @@ describe('newAreaProblem：一個新框能不能放', () => {
 
 describe('newAreaTargetProblem：新框接的東西', () => {
     it('只能接關鍵字、Flex、網址、另一個選單', () => {
-        assert.deepEqual(NEW_AREA_TARGETS.map(t => t.type), ['keyword', 'message_flex', 'url', 'richmenu']);
-        assert.match(newAreaTargetProblem({ type: 'message_text', value: 'hi' }), /不能/);
+        assert.deepEqual(NEW_AREA_TARGETS.map(t => t.type), ['message_text', 'message_imagemap', 'message_flex', 'keyword', 'url', 'richmenu']);
+        assert.match(newAreaTargetProblem({ type: 'message_image', value: 'hi' }), /不能/);
     });
     it('關鍵字要填；網址要 https', () => {
         assert.match(newAreaTargetProblem({ type: 'keyword', value: '  ' }), /關鍵字/);
@@ -79,7 +80,7 @@ describe('新的 Flex／選單：先建空白節點，再到編輯器做', () =>
         assert.match(newAreaTargetProblem({ type: 'url', value: NEW_BLANK }), /https/);
     });
     it('只有 Flex、選單有「新建」選項', () => {
-        assert.deepEqual(NEW_AREA_TARGETS.filter(t => t.canCreate).map(t => t.type), ['message_flex', 'richmenu']);
+        assert.deepEqual(NEW_AREA_TARGETS.filter(t => t.canCreate).map(t => t.type), ['message_imagemap', 'message_flex', 'richmenu']);
     });
     it('空白的新節點寫回時會被擋（要先在編輯器做好、選好）', async () => {
         const nodes = [{ id: 'rm', type: 'richmenu', data: {} }, { id: 'f', type: 'message_flex', data: {} }];
@@ -96,6 +97,29 @@ describe('新的 Flex／選單：先建空白節點，再到編輯器做', () =>
     it('畫框視窗選「＋ 新建」→ 當場開編輯器，存好就自動選它（沒存就留著「新建」，建空白節點）', () => {
         const src = readFileSync(new URL('../../js/flow_designer.js', import.meta.url), 'utf8');
         assert.match(src, /if \(valueEl\.value === NEW_BLANK\) \{\s*const pick = await this\.openBuilder\(NEW_AREA_BUILDER\[spec\.type\], \{ nodeId: null \}\);\s*if \(pick\) area\.target\.value = pick;\s*renderList\(\);/);
+    });
+});
+
+describe('新框接文字／Imagemap：中間自動夾一個「只限按鈕」的關鍵字', () => {
+    it('文字、Imagemap 標成 viaKeyword；Flex、網址、選單不用', () => {
+        assert.deepEqual(NEW_AREA_TARGETS.filter(t => t.viaKeyword).map(t => t.type), ['message_text', 'message_imagemap']);
+    });
+    it('文字要填、最多 5000 字', () => {
+        assert.match(newAreaTargetProblem({ type: 'message_text', value: ' ' }), /文字/);
+        assert.match(newAreaTargetProblem({ type: 'message_text', value: 'x'.repeat(5001) }), /5000/);
+        assert.equal(newAreaTargetProblem({ type: 'message_text', value: 'x'.repeat(5000) }), null);
+    });
+    it('Imagemap 要選一張或新建', () => {
+        assert.match(newAreaTargetProblem({ type: 'message_imagemap', value: '' }), /選/);
+        assert.equal(newAreaTargetProblem({ type: 'message_imagemap', value: NEW_BLANK }), null);
+    });
+    it('關鍵字名稱：「按鈕-」開頭、不和現有的重複、放得進按鈕（編碼後 ≤ 64）', () => {
+        let n = 0;
+        const rand = () => ['aaaaaa', 'aaaaaa', 'bbbbbb'][n++];
+        assert.equal(buttonKeywordName(['按鈕-aaaaaa'], rand), '按鈕-bbbbbb');
+        const name = buttonKeywordName([]);
+        assert.match(name, /^按鈕-[0-9a-z]{6}$/);
+        assert.ok(encodeURIComponent(name).length <= 64);
     });
 });
 
@@ -166,5 +190,21 @@ describe('Flow Designer 接上畫框視窗', () => {
     it('新框從自己的紅點接到新節點（button_N），標成 isNew', () => {
         assert.match(src, /isNew: true/);
         assert.match(src, /this\.createEdge\(node\.id, `button_\$\{index\}`, target\.id, 'input'\)/);
+    });
+});
+
+describe('Flow Designer：新框接文字／Imagemap', () => {
+    const src = readFileSync(new URL('../../js/flow_designer.js', import.meta.url), 'utf8');
+    const body = src.slice(src.indexOf('    async _addRichmenuAreas('), src.indexOf('    /**', src.indexOf('    async _addRichmenuAreas(')));
+    it('建「只限按鈕」的關鍵字節點，新框接關鍵字、關鍵字接訊息', () => {
+        assert.match(body, /if \(spec\.viaKeyword\) \{/);
+        assert.match(body, /const name = buttonKeywordName\(takenKeywords\);/);
+        assert.match(body, /kw\.data\.buttonOnly = true;/);
+        assert.match(body, /this\.createEdge\(kw\.id, 'output', msg\.id, 'input'\);/);
+        assert.match(body, /this\.createEdge\(node\.id, `button_\$\{index\}`, kw\.id, 'input'\);/);
+    });
+    it('文字用多行輸入框；預設類型是文字訊息', () => {
+        assert.match(src, /spec\.input === 'textarea' \? 'textarea' : 'input'/);
+        assert.match(src, /drawn\.push\(\{ bounds: r, target: \{ type: 'message_text', value: '' \} \}\);/);
     });
 });

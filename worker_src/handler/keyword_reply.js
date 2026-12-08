@@ -4,7 +4,7 @@ import { ensureTagExists } from "../lib/tag_system.js";
 
 // 儲存一組 keyword + replies
 export async function handleSaveKeywordReply(request, env, userId) {
-  const { keyword, replies, quickReplyId, addTags, removeTags } = await request.json();
+  const { keyword, replies, quickReplyId, addTags, removeTags, buttonOnly } = await request.json();
 
   if (!keyword || !Array.isArray(replies)) {
     console.warn("❌ [Save] 缺少必要欄位");
@@ -25,6 +25,11 @@ export async function handleSaveKeywordReply(request, env, userId) {
   if (quickReplyId) {
     keywordData.quickReplyId = quickReplyId;
   }
+
+  // 只限按鈕（客人打字不觸發）：沒帶就保留原本的設定，關鍵字頁改內容時不會把它弄丟
+  const before = existing.find(item => item.keyword === keyword);
+  const isButtonOnly = typeof buttonOnly === 'boolean' ? buttonOnly : !!(before && before.buttonOnly === true);
+  if (isButtonOnly) keywordData.buttonOnly = true;
 
   // 🆕 立即註冊所有標籤到全域清單（讓管理員可立即在「標籤管理」與「分眾選單」使用）
   const allTags = [...(keywordData.addTags || []), ...(keywordData.removeTags || [])];

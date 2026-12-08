@@ -3,7 +3,7 @@
 
 import { existingChoices, hasExistingSource, EXISTING_SOURCES, BUILDER_PAGES, builderKindFor, builderUrl } from './flow_add_menu.js';
 import { readEmbedSaved, newlyAdded } from '../helper/embed.js';
-import { NEW_AREA_TARGETS, NEW_BLANK, toMenuRect, newAreaProblem, validateNewAreas } from '../helper/richmenu_area_draw.js';
+import { NEW_AREA_TARGETS, NEW_BLANK, buttonKeywordName, toMenuRect, newAreaProblem, validateNewAreas } from '../helper/richmenu_area_draw.js';
 import { apiBase, liffId as configLiffId } from '../env/config.js';
 import { getUserId, setUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
@@ -34,7 +34,7 @@ function escapeHtml(str) {
  * 圖片：data-fd-src 在過濾後才設定（只接受 blob: 與 https:），data-fd-load 在載入完成後呼叫。
  */
 /** 畫新框時「＋ 新建」要開哪個編輯器 */
-const NEW_AREA_BUILDER = { message_flex: 'flex', richmenu: 'richmenu' };
+const NEW_AREA_BUILDER = { message_flex: 'flex', message_imagemap: 'imagemap', richmenu: 'richmenu' };
 
 const FD_ALLOWED = new Set([
     'zoomNode', 'hideSearch', 'deleteNode', 'selectRichmenu', 'selectFlex', 'selectImagemap', 'selectKeyword',
@@ -43,6 +43,7 @@ const FD_ALLOWED = new Set([
     'updateNodeMatchType', 'updateNodeDelay', 'updateNodeTagOperation', 'updateNodeTags', 'reloadData',
     'drawRichmenuButtons', 'drawImagemapAreas', 'startConnectionDrag', 'writeBackRichmenu', 'resetRichmenuFromLine', 'openRichmenuEditor', 'openBuilder',
     'writeBackImagemap', 'resetImagemapFromLine', 'drawRichmenuAreas',
+    'updateNodeButtonOnly', 'updateNodeQuickReply', 'newQuickReply',
 ]);
 
 function fdArgs(el, event) {
@@ -51,6 +52,7 @@ function fdArgs(el, event) {
     if (!Array.isArray(args)) return [];
     return args.map((a) => {
         if (a === '$value') return el.value;
+        if (a === '$checked') return !!el.checked;
         if (a === '$event') return event;
         if (typeof a === 'string' && a.startsWith('$node:')) {
             return window.flowDesigner ? window.flowDesigner.nodes.find((n) => n.id === a.slice(6)) : undefined;
@@ -3526,6 +3528,10 @@ export class FlowDesigner {
      * 關鍵字屬性編輯器
      */
     renderKeywordProperties(node) {
+        // Quick Reply 清單第一次用到才載；載好重畫一次
+        if (!Array.isArray(dataLoader.cache.quickReplies)) {
+            dataLoader.loadQuickReplies().then(() => { if (this.selectedNode === node.id) this.showNodeProperties(node.id); });
+        }
         return `
             <div class="mb-3">
                 ${dataLoader.renderResourceSelector('keyword', node.data.keyword)}
@@ -3550,7 +3556,52 @@ export class FlowDesigner {
                 </select>
                 <small class="text-muted">從 keyword 載入後自動設定</small>
             </div>
+            <div class="form-check mb-3">
+                <input class="form-check-input" type="checkbox" id="button-only-${node.id}" ${node.data.buttonOnly === true ? 'checked' : ''}
+                       data-fd-change="updateNodeButtonOnly" data-fd-args='["${node.id}","$checked"]'>
+                <label class="form-check-label" for="button-only-${node.id}">只限按鈕觸發</label>
+                <div class="form-text">勾了之後，客人在聊天室打這個字不會回；只有 Rich Menu 按鈕會。</div>
+            </div>
+            <div class="mb-3">
+                <label class="form-label">Quick Reply（最後一則訊息下方的小按鈕）</label>
+                <select class="form-select form-select-sm" id="quick-reply-${node.id}"
+                        data-fd-change="updateNodeQuickReply" data-fd-args='["${node.id}","$value"]'>
+                    <option value="">不要</option>
+                    ${(dataLoader.cache.quickReplies || []).map(q => `<option value="${escapeHtml(q.id)}" ${q.id === node.data.quickReplyId ? 'selected' : ''}>${escapeHtml(q.name || q.id)}</option>`).join('')}
+                    ${node.data.quickReplyId && !(dataLoader.cache.quickReplies || []).some(q => q.id === node.data.quickReplyId) ? `<option value="${escapeHtml(node.data.quickReplyId)}" selected>（目前的設定）</option>` : ''}
+                </select>
+                <button class="btn btn-sm btn-outline-primary w-100 mt-2" data-fd-click="newQuickReply" data-fd-args='["${node.id}"]'>
+                    <i class="bi bi-plus-lg"></i> 新建 Quick Reply（在這裡編輯）
+                </button>
+            </div>
         `;
+    }
+
+    updateNodeButtonOnly(nodeId, checked) {
+        const node = this.nodes.find(n => n.id === nodeId);
+        if (!node) return;
+        node.data.buttonOnly = checked === true;
+        this.saveToLocalStorage();
+    }
+
+    updateNodeQuickReply(nodeId, value) {
+        const node = this.nodes.find(n => n.id === nodeId);
+        if (!node) return;
+        node.data.quickReplyId = String(value || '');
+        this.saveToLocalStorage();
+    }
+
+    /** 在大視窗開 Quick Reply 編輯器；存好就把新的那組設給這個關鍵字節點 */
+    async newQuickReply(nodeId) {
+        const before = (await dataLoader.loadQuickReplies()).map(q => q.id);
+        const saved = await this._openEmbeddedEditor(builderUrl('quickreply', window.location.href, { embed: true }), BUILDER_PAGES.quickreply.label);
+        if (!saved) return;
+        dataLoader.cache.quickReplies = null;
+        const list = await dataLoader.loadQuickReplies();
+        const fresh = newlyAdded(before, list.map(q => ({ value: q.id })));
+        if (fresh.length) this.updateNodeQuickReply(nodeId, fresh[fresh.length - 1].value);
+        if (this.selectedNode) this.showNodeProperties(this.selectedNode);
+        toast.success(fresh.length ? '已存好新的 Quick Reply，並設給這個關鍵字' : 'Quick Reply 已存檔');
     }
 
     /**
@@ -4222,6 +4273,8 @@ export class FlowDesigner {
                     node.data.keyword = keywordData.keyword;
                     node.data.matchType = keywordData.matchType || 'exact';
                     node.data.label = `🔑 ${keywordData.keyword}`;
+                    node.data.buttonOnly = keywordData.buttonOnly === true;
+                    node.data.quickReplyId = keywordData.quickReplyId || '';
 
                     // ✅ 載入並創建回覆節點
                     if (keywordData.replies && keywordData.replies.length > 0) {
@@ -5909,7 +5962,7 @@ export class FlowDesigner {
         const drawn = [];
 
         // 選單用的清單（Flex、選單、關鍵字）先載好
-        for (const type of ['message_flex', 'richmenu', 'keyword']) {
+        for (const type of ['message_flex', 'message_imagemap', 'richmenu', 'keyword']) {
             const src = EXISTING_SOURCES[type];
             if (!Array.isArray(dataLoader.cache[src.cacheKey])) {
                 try { await dataLoader[src.loader](); } catch { /* 載入函式自己會提示 */ }
@@ -6007,7 +6060,7 @@ export class FlowDesigner {
                 // 單純點一下（沒拖）不提示
                 if (r && (r.width > 5 || r.height > 5)) toast.warning(bad);
             } else {
-                drawn.push({ bounds: r, target: { type: 'keyword', value: '' } });
+                drawn.push({ bounds: r, target: { type: 'message_text', value: '' } });
                 renderList();
             }
             paint();
@@ -6075,8 +6128,9 @@ export class FlowDesigner {
                         }
                     };
                 } else {
-                    valueEl = document.createElement('input');
-                    valueEl.type = 'text';
+                    valueEl = document.createElement(spec.input === 'textarea' ? 'textarea' : 'input');
+                    if (spec.input === 'textarea') valueEl.rows = 2;
+                    else valueEl.type = 'text';
                     valueEl.className = 'form-control form-control-sm';
                     valueEl.placeholder = spec.placeholder || '';
                     if (spec.type === 'keyword') valueEl.setAttribute('list', keywordList.id);
@@ -6126,6 +6180,7 @@ export class FlowDesigner {
 
     async _addRichmenuAreas(node, drawn) {
         const knownKeywords = new Set(existingChoices('keyword', dataLoader.cache).map(c => c.value));
+        const takenKeywords = [...knownKeywords, ...this.nodes.filter(n => n.type === NodeTypes.KEYWORD).map(n => n.data.keyword)];
         let k = 0;
         let firstBlank = null;
         for (const area of drawn) {
@@ -6133,6 +6188,32 @@ export class FlowDesigner {
             const spec = NEW_AREA_TARGETS.find(t => t.type === area.target.type);
             const value = area.target.value.trim();
             node.data.buttons.push({ id: `button_${index}`, label: `新框：${spec.label}`, bounds: area.bounds, action: null, isNew: true });
+
+            // 文字／Imagemap：按鈕裝不下訊息，中間夾一個「只限按鈕」的關鍵字（客人打字不觸發）
+            if (spec.viaKeyword) {
+                const y = node.position.y + k * 140;
+                k++;
+                const name = buttonKeywordName(takenKeywords);
+                takenKeywords.push(name);
+                const kw = this.addNode(NodeTypes.KEYWORD, { x: node.position.x + 450, y }, true);
+                const msg = this.addNode(spec.type, { x: node.position.x + 750, y }, true);
+                if (!kw || !msg) continue;
+                kw.data.buttonOnly = true;
+                this.updateNodeKeyword(kw.id, name);
+                if (spec.type === NodeTypes.MESSAGE_TEXT) {
+                    msg.data.text = value;
+                    msg.data.label = `💬 ${value.substring(0, 20)}`;
+                    const el = document.getElementById(msg.id);
+                    if (el) { el.remove(); this.renderNode(msg); }
+                } else if (value !== NEW_BLANK) {
+                    await this.selectImagemap(msg.id, value);
+                }
+                if (value === NEW_BLANK && !firstBlank) firstBlank = msg.id;
+                this.createEdge(kw.id, 'output', msg.id, 'input');
+                this.createEdge(node.id, `button_${index}`, kw.id, 'input');
+                continue;
+            }
+
             const target = this.addNode(spec.type, { x: node.position.x + 450, y: node.position.y + k * 140 }, true);
             k++;
             if (!target) continue;

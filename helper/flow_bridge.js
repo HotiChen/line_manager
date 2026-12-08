@@ -109,6 +109,8 @@ export function extractKeywordRulesFromFlow(nodes = [], edges = []) {
     if (typeof node.data?.quickReplyId === 'string' && node.data.quickReplyId.trim() !== '') {
       rule.quickReplyId = node.data.quickReplyId.trim();
     }
+    // 只限按鈕（客人打字不觸發）：畫布上碰過才帶；沒碰過不帶，後端保留原本的設定
+    if (typeof node.data?.buttonOnly === 'boolean') rule.buttonOnly = node.data.buttonOnly;
     rules.push(rule);
   }
 

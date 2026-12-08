@@ -299,7 +299,7 @@ export async function handleMessageEvent(event, env, userId, accessToken, ctx, b
     }
 
     // 匹配關鍵字
-    const match = findMatchingKeyword(userMessage, keywordList);
+    const match = findMatchingKeyword(userMessage, keywordList, { typed: true });
     if (!match) {
         logger.debug('MATCH', `未找到匹配的關鍵字: "${userMessage}" (清單共 ${keywordList.length} 個)`);
         return;

@@ -580,6 +580,15 @@ async function createKeywordRow(item, index) {
     replySummary.appendChild(qrBadge);
   }
 
+  // 只限按鈕：客人打字不會觸發，只有 Rich Menu 按鈕會（Flow Designer 建的）
+  if (item.buttonOnly === true) {
+    const btnBadge = document.createElement('span');
+    btnBadge.className = 'badge bg-info text-dark';
+    btnBadge.title = '只有 Rich Menu 按鈕會觸發，客人打字不會';
+    btnBadge.textContent = '按鈕專用';
+    replySummary.appendChild(btnBadge);
+  }
+
   tdTypes.appendChild(replySummary);
   tr.appendChild(tdTypes);
 
