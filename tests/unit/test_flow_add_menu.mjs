@@ -43,7 +43,7 @@ describe('existingChoices', () => {
 
     it('右鍵選單用這份清單（有「新增節點」入口）', () => {
         const src = readFileSync(new URL('../../js/flow_designer.js', import.meta.url), 'utf8');
-        const body = src.slice(src.indexOf('    showContextMenu(x, y) {'), src.indexOf('    findOpenPosition('));
+        const body = src.slice(src.indexOf('    showContextMenu(x, y, nodeId = null) {'), src.indexOf('    findOpenPosition('));
         assert.match(body, /新增節點/);
         assert.match(body, /existingChoices\(/);
     });
