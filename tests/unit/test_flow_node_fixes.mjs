@@ -82,3 +82,10 @@ describe('Flex 節點：連接點放在每顆按鈕上', () => {
         assert.match(fd, /extractFlexButtons\(contents\) \{\s*return extractFlexButtons\(contents\);/);
     });
 });
+
+describe('拖過的節點不蓋住連線', () => {
+    it('拖完把 z-index 清掉（留 1 會蓋住連線層，Tim 2026-12-09：線被蓋住）', () => {
+        assert.match(fd, /isMultiDragging = false;\s*multiDragData = \[\];[\s\S]{0,300}element\.style\.zIndex = '';/);
+        assert.doesNotMatch(fd, /element\.style\.zIndex = 1;/);
+    });
+});

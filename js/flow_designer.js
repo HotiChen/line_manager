@@ -3155,7 +3155,8 @@ export class FlowDesigner {
                 isDragging = false;
                 isMultiDragging = false;
                 multiDragData = [];
-                element.style.zIndex = 1;
+                // 清掉拖動時的 1000。留成 1 的話，節點會蓋住連線層（z-index 1、DOM 在前），拖過的節點就把從格子出來的線蓋住
+                element.style.zIndex = '';
                 this.updateMinimap();
                 this.saveToLocalStorage();
             }
