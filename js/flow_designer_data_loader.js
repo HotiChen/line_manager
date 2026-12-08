@@ -451,6 +451,18 @@ export class FlowDataLoader {
     /**
      * 產生資源選擇器 HTML
      */
+    /** Richmenu／Flex／Imagemap：「到編輯器新建」按鈕（開新分頁，回來自動重新載入清單） */
+    renderBuilderButton(type) {
+        const labels = { richmenu: 'Rich Menu', flex: 'Flex', imagemap: 'Imagemap' };
+        if (!labels[type]) return '';
+        return `
+            <button class="btn btn-sm btn-outline-primary w-100 mt-2" data-fd-click="openBuilder" data-fd-args='["${type}"]'
+                    title="在新分頁打開編輯器；做好後回到這裡，清單會自動重新載入">
+                <i class="bi bi-plus-lg"></i> 到 ${labels[type]} 編輯器新建一個
+            </button>
+        `;
+    }
+
     renderResourceSelector(type, selectedId = null, disabled = false) {
         const options = {
             richmenu: {
@@ -497,6 +509,7 @@ export class FlowDataLoader {
                         <i class="bi bi-arrow-clockwise"></i> 重新載入
                     </button>
                 </div>
+                ${this.renderBuilderButton(type)}
             `;
         }
 
@@ -526,6 +539,7 @@ export class FlowDataLoader {
                 <i class="bi bi-arrow-clockwise"></i> 重新載入
             </button>
         `;
+        html += this.renderBuilderButton(type);
 
         return html;
     }

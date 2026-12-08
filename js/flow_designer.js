@@ -1,7 +1,7 @@
 // js/flow_designer.js
 // LINE Bot 視覺化流程設計器
 
-import { existingChoices, hasExistingSource, EXISTING_SOURCES } from './flow_add_menu.js';
+import { existingChoices, hasExistingSource, EXISTING_SOURCES, BUILDER_PAGES, builderKindFor, builderUrl } from './flow_add_menu.js';
 import { apiBase, liffId as configLiffId } from '../env/config.js';
 import { getUserId, setUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
@@ -36,7 +36,7 @@ const FD_ALLOWED = new Set([
     'expandRichmenuButtons', 'expandFlexButtons', 'expandImagemapButtons', 'updateNodeText', 'removeSequenceMessage',
     'updateMessageType', 'updateMessageContent', 'addSequenceMessage', 'updateSequenceDelay', 'updateNodeKeyword',
     'updateNodeMatchType', 'updateNodeDelay', 'updateNodeTagOperation', 'updateNodeTags', 'reloadData',
-    'drawRichmenuButtons', 'drawImagemapAreas', 'startConnectionDrag', 'writeBackRichmenu', 'resetRichmenuFromLine', 'openRichmenuEditor',
+    'drawRichmenuButtons', 'drawImagemapAreas', 'startConnectionDrag', 'writeBackRichmenu', 'resetRichmenuFromLine', 'openRichmenuEditor', 'openBuilder',
     'writeBackImagemap', 'resetImagemapFromLine',
 ]);
 
@@ -952,6 +952,7 @@ export class FlowDesigner {
         menu.addEventListener('click', (e) => e.stopPropagation());
 
         document.body.appendChild(menu);
+        this._fitContextMenu(menu);
 
         // 點擊其他地方關閉
         setTimeout(() => {
@@ -985,6 +986,24 @@ export class FlowDesigner {
         header.style.cssText = 'padding: 8px 16px; font-weight: bold; color: #666; font-size: 11px;';
         header.textContent = text;
         return header;
+    }
+
+    /**
+     * 讓右鍵選單整個留在畫面內：太長就捲動，太靠右／下就往回移。
+     * 在畫面下方按右鍵時，第二、三層（類型、現有清單）原本會超出畫面點不到。
+     */
+    _fitContextMenu(menu) {
+        if (!menu || !menu.isConnected) return;
+        const margin = 8;
+        menu.style.maxHeight = `${window.innerHeight - margin * 2}px`;
+        menu.style.overflowY = 'auto';
+        const rect = menu.getBoundingClientRect();
+        if (rect.bottom > window.innerHeight - margin) {
+            menu.style.top = `${Math.max(margin, window.innerHeight - margin - rect.height)}px`;
+        }
+        if (rect.right > window.innerWidth - margin) {
+            menu.style.left = `${Math.max(margin, window.innerWidth - margin - rect.width)}px`;
+        }
     }
 
     /** 換成下一層：清空選單，第一列是「‹ 返回」 */
@@ -1033,6 +1052,7 @@ export class FlowDesigner {
                     menu.appendChild(item);
                 });
         });
+        this._fitContextMenu(menu);
     }
 
     /** 第三層：新增空白，或選一個現有的（關鍵字、Richmenu、Flex、Imagemap） */
@@ -1049,6 +1069,19 @@ export class FlowDesigner {
             if (node) this.selectNode?.(node.id);
         };
         menu.appendChild(blank);
+
+        // Richmenu／Flex／Imagemap 要圖片與版面，畫布上做不了：開編輯器新建
+        const builderKind = builderKindFor(type);
+        if (builderKind) {
+            const open = this._contextMenuItem('bi-box-arrow-up-right', '#2980b9', `到${BUILDER_PAGES[builderKind].label}新建（新分頁）`);
+            open.onclick = () => {
+                const node = this.addNode(type, this._contextMenuPosition(canvasX, canvasY));
+                menu.remove();
+                if (node) this.selectNode(node.id);
+                this.openBuilder(builderKind);
+            };
+            menu.appendChild(open);
+        }
 
         const divider = document.createElement('div');
         divider.className = 'context-menu-divider';
@@ -1096,9 +1129,11 @@ export class FlowDesigner {
         search.addEventListener('input', render);
         if (!Array.isArray(dataLoader.cache[source.cacheKey])) {
             note('載入中…');
+            this._fitContextMenu(menu);
             try { await dataLoader[source.loader](); } catch { /* 載入函式自己會提示 */ }
         }
         if (menu.isConnected) render();
+        this._fitContextMenu(menu);
         search.focus();
     }
 
@@ -1625,6 +1660,8 @@ export class FlowDesigner {
                 return node.data.altText || node.data.title || '未設定';
             case NodeTypes.RICHMENU:
                 return node.data.name || '未設定';
+            case NodeTypes.KEYWORD:
+                return node.data.keyword ? `用戶輸入「${node.data.keyword}」時觸發` : '尚未設定關鍵字（點節點輸入）';
             case NodeTypes.ACTION_DELAY:
                 return `等待 ${node.data.seconds} 秒`;
             case NodeTypes.URL:
@@ -3475,10 +3512,10 @@ export class FlowDesigner {
             </div>
             <div class="mb-3">
                 <label class="form-label">關鍵字</label>
-                <input type="text" class="form-control" value="${node.data.keyword || ''}"
-                       id="keyword-${node.id}"
-                       data-fd-change="updateNodeKeyword" data-fd-args='["${node.id}","$value"]' readonly>
-                <small class="text-muted">從上方選擇關鍵字後載入</small>
+                <input type="text" class="form-control" value="${escapeHtml(node.data.keyword || '')}"
+                       id="keyword-${node.id}" placeholder="輸入新的關鍵字，例如：價格"
+                       data-fd-change="updateNodeKeyword" data-fd-args='["${node.id}","$value"]'>
+                <small class="text-muted">可以直接輸入新的關鍵字，或從上方選現有的載入（會帶出它的回覆）。接好回覆節點後按「發佈關鍵字」才會生效。</small>
             </div>
             <div class="mb-3">
                 <label class="form-label">比對方式</label>
@@ -4572,10 +4609,22 @@ export class FlowDesigner {
      */
     updateNodeKeyword(nodeId, keyword) {
         const node = this.nodes.find(n => n.id === nodeId);
-        if (node) {
-            node.data.keyword = keyword;
-            this.saveToLocalStorage();
+        if (!node) return;
+        const value = String(keyword ?? '').trim();
+        node.data.keyword = value;
+        // 畫布上的節點標題跟著顯示新的關鍵字（新關鍵字不必先存在，發佈時才建立）
+        node.data.label = value ? `🔑 ${value}` : '';
+        const el = document.getElementById(nodeId);
+        if (el) {
+            el.remove();
+            this.renderNode(node);
+            this.updateConnectedEdges(nodeId);
+            if (this.selectedNode === nodeId) {
+                const fresh = document.getElementById(nodeId);
+                if (fresh) fresh.style.boxShadow = '0 0 0 3px rgba(52, 152, 219, 0.3)';
+            }
         }
+        this.saveToLocalStorage();
     }
 
     /**
@@ -5703,6 +5752,27 @@ export class FlowDesigner {
             console.warn('[checkRichmenuDrift] 無法比對:', err);
             return null;
         }
+    }
+
+    /**
+     * 在新分頁打開 Richmenu／Flex／Imagemap 編輯器新建一個；
+     * 回到這個分頁時重新載入那份清單，新建的就能直接選。
+     */
+    openBuilder(kind) {
+        const url = builderUrl(kind, window.location.href);
+        if (!url) return;
+        window.open(url, '_blank', 'noopener');
+        if (this._builderReturnHandler) window.removeEventListener('focus', this._builderReturnHandler);
+        this._builderReturnHandler = async () => {
+            window.removeEventListener('focus', this._builderReturnHandler);
+            this._builderReturnHandler = null;
+            try {
+                await dataLoader.reloadData(kind);
+                if (this.selectedNode) this.showNodeProperties(this.selectedNode);
+                toast.info?.(`已重新載入${BUILDER_PAGES[kind].label.replace('編輯器', '')}清單`);
+            } catch { /* 載入函式自己會提示 */ }
+        };
+        window.addEventListener('focus', this._builderReturnHandler);
     }
 
     /** 在新分頁打開 Rich Menu 編輯器並選好這個選單；回到這個分頁時自動比對有沒有改過 */

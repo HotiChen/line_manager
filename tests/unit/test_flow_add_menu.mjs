@@ -3,7 +3,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { existingChoices, hasExistingSource, EXISTING_SOURCES } from '../../js/flow_add_menu.js';
 
 describe('existingChoices', () => {
@@ -46,5 +46,36 @@ describe('existingChoices', () => {
         const body = src.slice(src.indexOf('    showContextMenu(x, y) {'), src.indexOf('    findOpenPosition('));
         assert.match(body, /新增節點/);
         assert.match(body, /existingChoices\(/);
+    });
+});
+
+describe('到編輯器新建（Richmenu、Flex、Imagemap）', async () => {
+    const { builderKindFor, builderUrl, BUILDER_PAGES } = await import('../../js/flow_add_menu.js');
+
+    it('節點類型對到編輯頁；關鍵字、文字沒有編輯器', () => {
+        assert.equal(builderKindFor('richmenu'), 'richmenu');
+        assert.equal(builderKindFor('message_flex'), 'flex');
+        assert.equal(builderKindFor('message_imagemap'), 'imagemap');
+        assert.equal(builderKindFor('keyword'), null);
+        assert.equal(builderKindFor('message_text'), null);
+    });
+
+    it('網址是主後台的 hash 路由，而且頁面檔真的存在', () => {
+        assert.equal(builderUrl('flex', 'https://imhoti.tw/lm/pages/flow_designer_full.html'), 'https://imhoti.tw/lm/index.html#flex_builder');
+        assert.equal(builderUrl('nope', 'https://x/pages/a.html'), null);
+        for (const { page } of Object.values(BUILDER_PAGES)) {
+            assert.ok(existsSync(new URL(`../../pages/${page}.html`, import.meta.url)), page);
+        }
+    });
+
+    it('屬性面板和右鍵都接上：openBuilder 在白名單、選單有入口', () => {
+        const fd = readFileSync(new URL('../../js/flow_designer.js', import.meta.url), 'utf8');
+        const allowed = fd.slice(fd.indexOf('const FD_ALLOWED'), fd.indexOf(']);', fd.indexOf('const FD_ALLOWED')));
+        assert.match(allowed, /'openBuilder'/);
+        assert.match(fd, / {4}openBuilder\(kind\) \{/);
+        const menu = fd.slice(fd.indexOf('    async _renderAddMenuExisting('), fd.indexOf('    findOpenPosition('));
+        assert.match(menu, /builderKindFor\(/);
+        const loader = readFileSync(new URL('../../js/flow_designer_data_loader.js', import.meta.url), 'utf8');
+        assert.match(loader, /data-fd-click="openBuilder"/);
     });
 });
