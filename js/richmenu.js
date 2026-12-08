@@ -281,7 +281,7 @@ async function openEditModal(area, index) {
     initialReply,
     customData: {
       richmenus: allRichmenus,
-      currentMenuName: currentRichmenu?.name || '',
+      currentMenu: currentRichmenu,
       productCatalog
     }
   });

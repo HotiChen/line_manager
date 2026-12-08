@@ -4,6 +4,7 @@ import { showLoader, hideLoader } from '../js/shared/loader.js';
 import { apiBase } from "../env/config.js";
 import { getAuthHeaders } from "./state.js";
 import { clampActionLabel } from "./action_label.js";
+import { richmenuSwitchTargets } from "./richmenu_switch.js";
 import { messageOptionLabel } from "./message_label.js";
 import { ApiClient } from "./api.client.js";
 import {
@@ -586,24 +587,25 @@ export async function generateReplyInputUI({ builder, userId, onSelect, initialR
       const pageSelector = document.createElement("select");
       pageSelector.className = "form-select main-reply-input"; // Add main class
       pageSelector.id = "page-selector";
-      const validMenus = (customData.richmenus || []).filter(m => m.alias && m.name !== customData.currentMenuName);
+      const selectedAlias = (initialValue && initialValue.richMenuAliasId) || "";
+      const { options, emptyText } = richmenuSwitchTargets(customData.richmenus, customData.currentMenu, selectedAlias);
 
-      if (validMenus.length === 0) {
+      // 第一個選項是提示，不能選：避免沒有可選目標時，瀏覽器把第一個（不能用的）選項當成已選
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = emptyText;
+      placeholder.disabled = true;
+      pageSelector.appendChild(placeholder);
+      for (const o of options) {
         const option = document.createElement("option");
-        option.textContent = "沒有其他可切換的選單";
-        option.disabled = true;
+        option.value = o.value;
+        option.textContent = o.text;
+        option.dataset.menuName = o.name;
+        option.disabled = o.disabled;
         pageSelector.appendChild(option);
-      } else {
-        validMenus.forEach((richmenu) => {
-          const option = document.createElement("option");
-          option.value = richmenu.alias;
-          option.textContent = richmenu.name;
-          pageSelector.appendChild(option);
-        });
       }
-      if (initialValue && initialValue.richMenuAliasId) {
-        pageSelector.value = initialValue.richMenuAliasId;
-      }
+      const firstUsable = options.find(o => !o.disabled);
+      pageSelector.value = selectedAlias || (firstUsable ? firstUsable.value : "");
       inputContainer.appendChild(pageSelector);
       return;
     }
@@ -896,12 +898,16 @@ export function getCurrentReplyInput() {
       return { type: item.type, value, item };
     }
     if (type === 'richmenuswitch') {
+      if (!value) {
+        alert("請選擇要切換到哪個選單。清單裡不能選的選單，要先替它填別名並儲存。");
+        return null;
+      }
       const selectedOption = select.options[select.selectedIndex];
       item = {
         type: 'richmenuswitch',
         richMenuAliasId: value,
         data: `richmenu-switch-to-${value}`,
-        label: selectedOption ? selectedOption.text : value
+        label: (selectedOption && (selectedOption.dataset.menuName || selectedOption.text)) || value
       };
     } else {
       // NEW: Read the list directly from the select element's dataset
