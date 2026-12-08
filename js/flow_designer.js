@@ -2,7 +2,7 @@
 // LINE Bot 視覺化流程設計器
 
 import { existingChoices, hasExistingSource, EXISTING_SOURCES, BUILDER_PAGES, builderKindFor, builderUrl } from './flow_add_menu.js';
-import { NEW_AREA_TARGETS, toMenuRect, newAreaProblem, validateNewAreas } from '../helper/richmenu_area_draw.js';
+import { NEW_AREA_TARGETS, NEW_BLANK, toMenuRect, newAreaProblem, validateNewAreas } from '../helper/richmenu_area_draw.js';
 import { apiBase, liffId as configLiffId } from '../env/config.js';
 import { getUserId, setUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
@@ -5977,6 +5977,12 @@ export class FlowDesigner {
                     blank.value = '';
                     blank.textContent = `選一個${spec.label}…`;
                     valueEl.appendChild(blank);
+                    if (spec.canCreate) {
+                        const fresh = document.createElement('option');
+                        fresh.value = NEW_BLANK;
+                        fresh.textContent = `＋ 新建${spec.label}（建好節點後到編輯器做）`;
+                        valueEl.appendChild(fresh);
+                    }
                     for (const c of existingChoices(spec.type, dataLoader.cache)) {
                         if (spec.type === 'richmenu' && c.value === node.data.richmenuId) continue;
                         const o = document.createElement('option');
@@ -6038,6 +6044,7 @@ export class FlowDesigner {
     async _addRichmenuAreas(node, drawn) {
         const knownKeywords = new Set(existingChoices('keyword', dataLoader.cache).map(c => c.value));
         let k = 0;
+        let firstBlank = null;
         for (const area of drawn) {
             const index = node.data.buttons.length;
             const spec = NEW_AREA_TARGETS.find(t => t.type === area.target.type);
@@ -6055,10 +6062,11 @@ export class FlowDesigner {
                 const el = document.getElementById(target.id);
                 if (el) { el.remove(); this.renderNode(target); }
             } else if (spec.type === 'message_flex') {
-                await this.selectFlex(target.id, value);
+                if (value !== NEW_BLANK) await this.selectFlex(target.id, value);
             } else if (spec.type === 'richmenu') {
-                await this.selectRichmenu(target.id, value);
+                if (value !== NEW_BLANK) await this.selectRichmenu(target.id, value);
             }
+            if (value === NEW_BLANK && !firstBlank) firstBlank = target.id;
             this.createEdge(node.id, `button_${index}`, target.id, 'input');
         }
         const el = document.getElementById(node.id);
@@ -6068,8 +6076,12 @@ export class FlowDesigner {
             this.updateConnectedEdges(node.id);
         }
         this.saveToLocalStorage();
-        if (this.selectedNode === node.id) this.showNodeProperties(node.id);
-        toast.success(`已加 ${drawn.length} 個新框。確認沒問題後，點選單節點按「寫回 Rich Menu」才會到 LINE`);
+        // 有「新建」的：打開那個空白節點的屬性，上面有「到編輯器新建」，做好回來在下拉選單選它
+        if (firstBlank) this.selectNode(firstBlank);
+        else if (this.selectedNode === node.id) this.showNodeProperties(node.id);
+        toast.success(firstBlank
+            ? `已加 ${drawn.length} 個新框。新建的節點請按右邊「到編輯器新建」，做好回來選它，再寫回 Rich Menu`
+            : `已加 ${drawn.length} 個新框。確認沒問題後，點選單節點按「寫回 Rich Menu」才會到 LINE`);
     }
 
     /**

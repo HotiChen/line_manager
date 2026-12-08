@@ -12,10 +12,13 @@ export const MIN_AREA_SIZE = 50;
 /** 新框可以接的節點（和 actionForFlowNode 能轉成按鈕動作的一致；文字／Imagemap 要經過關鍵字） */
 export const NEW_AREA_TARGETS = [
     { type: 'keyword', label: '關鍵字', input: 'text', placeholder: '輸入關鍵字（新的或現有的）' },
-    { type: 'message_flex', label: 'Flex 訊息', input: 'select' },
+    { type: 'message_flex', label: 'Flex 訊息', input: 'select', canCreate: true },
     { type: 'url', label: '網址', input: 'text', placeholder: 'https://' },
-    { type: 'richmenu', label: '切換到另一個選單', input: 'select' },
+    { type: 'richmenu', label: '切換到另一個選單', input: 'select', canCreate: true },
 ];
+
+/** 選單裡「新建」的值：先建空白節點，再從節點屬性「到編輯器新建」 */
+export const NEW_BLANK = '__new__';
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 

@@ -8,6 +8,7 @@ import {
     MAX_RICHMENU_AREAS,
     MIN_AREA_SIZE,
     NEW_AREA_TARGETS,
+    NEW_BLANK,
     toMenuRect,
     newAreaProblem,
     newAreaTargetProblem,
@@ -66,6 +67,31 @@ describe('newAreaTargetProblem：新框接的東西', () => {
     it('Flex、選單要選一個', () => {
         assert.match(newAreaTargetProblem({ type: 'message_flex', value: '' }), /選/);
         assert.equal(newAreaTargetProblem({ type: 'richmenu', value: 'richmenu-x' }), null);
+    });
+});
+
+describe('新的 Flex／選單：先建空白節點，再到編輯器做', () => {
+    it('Flex、選單可以選「新建」', () => {
+        assert.equal(newAreaTargetProblem({ type: 'message_flex', value: NEW_BLANK }), null);
+        assert.equal(newAreaTargetProblem({ type: 'richmenu', value: NEW_BLANK }), null);
+    });
+    it('關鍵字、網址不吃「新建」這個值（它們直接打字）', () => {
+        assert.match(newAreaTargetProblem({ type: 'url', value: NEW_BLANK }), /https/);
+    });
+    it('只有 Flex、選單有「新建」選項', () => {
+        assert.deepEqual(NEW_AREA_TARGETS.filter(t => t.canCreate).map(t => t.type), ['message_flex', 'richmenu']);
+    });
+    it('空白的新節點寫回時會被擋（要先在編輯器做好、選好）', async () => {
+        const nodes = [{ id: 'rm', type: 'richmenu', data: {} }, { id: 'f', type: 'message_flex', data: {} }];
+        const fresh = { id: 'button_1', isNew: true, bounds: { x: 1250, y: 0, width: 100, height: 100 }, action: null };
+        const plan = planRichMenuWriteBack({ menuNodeId: 'rm', buttons: [...old, fresh], nodes, edges: [{ source: 'rm', sourceHandle: 'button_1', target: 'f' }] });
+        assert.match(plan.errors[0].message, /還沒選擇 Flex/);
+    });
+    it('Flow Designer：選「新建」時不載入現有的，建好後打開該節點的屬性（有「到編輯器新建」）', () => {
+        const src = readFileSync(new URL('../../js/flow_designer.js', import.meta.url), 'utf8');
+        assert.match(src, /if \(value !== NEW_BLANK\) await this\.selectFlex\(target\.id, value\);/);
+        assert.match(src, /if \(value !== NEW_BLANK\) await this\.selectRichmenu\(target\.id, value\);/);
+        assert.match(src, /if \(firstBlank\) this\.selectNode\(firstBlank\);/);
     });
 });
 
