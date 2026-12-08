@@ -106,3 +106,25 @@ export function layoutFlow(nodes, edges, sizes) {
     });
     return pos;
 }
+
+/**
+ * 整批平移，讓所有節點的外框中心落在 (cx, cy)。整理版面用：內容放在整張畫布的正中央，
+ * 往上下左右移動都有空間（不要貼在 0,0 的角落）。
+ */
+export function centerOn(pos, sizes, cx, cy) {
+    const ids = Object.keys(pos);
+    if (!ids.length) return {};
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const id of ids) {
+        const { w = 200, h = 100 } = sizes[id] || {};
+        minX = Math.min(minX, pos[id].x);
+        minY = Math.min(minY, pos[id].y);
+        maxX = Math.max(maxX, pos[id].x + w);
+        maxY = Math.max(maxY, pos[id].y + h);
+    }
+    const dx = Math.round(cx - (minX + maxX) / 2);
+    const dy = Math.round(cy - (minY + maxY) / 2);
+    const out = {};
+    for (const id of ids) out[id] = { x: pos[id].x + dx, y: pos[id].y + dy };
+    return out;
+}

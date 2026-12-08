@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { layoutFlow } from '../../helper/flow_layout.js';
+import { layoutFlow, centerOn } from '../../helper/flow_layout.js';
 
 const n = (id, type = 'x') => ({ id, type });
 const e = (source, target, srcOffsetY) => ({ source, target, srcOffsetY });
@@ -89,5 +89,20 @@ describe('layoutFlow：起點', () => {
         const p = layoutFlow([n('a'), n('b')], [e('a', 'b', 10)], { a: S(100, 50), b: S(100, 50) });
         assert.deepEqual(p.a, { x: 0, y: 0 });
         assert.ok(p.b.y >= 0);
+    });
+});
+
+describe('centerOn', () => {
+    it('整批外框的中心落在指定點，相對位置不變', () => {
+        const r = centerOn({ a: { x: 0, y: 0 }, b: { x: 300, y: 100 } }, { a: S(100, 50), b: S(100, 50) }, 2500, 2500);
+        assert.equal(r.b.x - r.a.x, 300);
+        assert.equal(r.b.y - r.a.y, 100);
+        assert.equal((r.a.x + r.b.x + 100) / 2, 2500);
+        assert.equal((r.a.y + r.b.y + 50) / 2, 2500);
+    });
+    it('沒有尺寸資料時用預設 200×100；空輸入回空物件', () => {
+        const r = centerOn({ a: { x: 0, y: 0 } }, {}, 1000, 1000);
+        assert.deepEqual(r.a, { x: 900, y: 950 });
+        assert.deepEqual(centerOn({}, {}, 1, 1), {});
     });
 });

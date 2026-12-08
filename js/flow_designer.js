@@ -10,7 +10,7 @@ import { getUserId, setUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
 import { showLoader, hideLoader } from './shared/loader.js';
 import { extractFlexButtons } from '../helper/flex_buttons.js';
-import { layoutFlow } from '../helper/flow_layout.js';
+import { layoutFlow, centerOn } from '../helper/flow_layout.js';
 import { dataLoader } from './flow_designer_data_loader.js';
 import FlowNodeAdapter from './flow_node_adapter.js';
 import { ApiClient as api } from '../helper/api.client.js';
@@ -4973,7 +4973,9 @@ export class FlowDesigner {
             const dot = src && el ? this.outputDotPoint(src, el, e.sourceHandle) : null;
             return { source: e.source, target: e.target, srcOffsetY: dot ? dot.y - (src.position?.y ?? 0) : undefined, srcOffsetX: dot ? dot.x - (src.position?.x ?? 0) : undefined };
         });
-        const pos = layoutFlow(this.nodes.map(n => ({ id: n.id, type: n.type })), edges, sizes);
+        // 排好的整批放在整張畫布的正中央（畫布 5000×5000，中心 2500），上下左右都有空間可以移動
+        const half = (parseFloat(this.canvasContent.style.width) || 5000) / 2;
+        const pos = centerOn(layoutFlow(this.nodes.map(n => ({ id: n.id, type: n.type })), edges, sizes), sizes, half, half);
 
         this.pushHistory();
         for (const n of this.nodes) {
@@ -4987,11 +4989,11 @@ export class FlowDesigner {
         this.pushHistory(); // 再記一筆整理後的狀態：undo 是退回上一筆，這樣一次就回到整理前
         this.updateMinimap();
         this.saveToLocalStorage();
-        this.fitScreen({ topLeft: true });
+        this.fitScreen();
         toast.success('已整理版面。不滿意按 Ctrl+Z；要移動一批節點：按住 Alt（Mac 是 Option）在空白處拖曳框選，再拖其中一個');
     }
 
-    fitScreen({ topLeft = false } = {}) {
+    fitScreen() {
         if (this.nodes.length === 0) {
             toast.warning('沒有節點可顯示');
             return;
@@ -5030,14 +5032,8 @@ export class FlowDesigner {
         const centerX = (minX + maxX) / 2;
         const centerY = (minY + maxY) / 2;
 
-        if (topLeft) {
-            // 整理版面後：內容的左上角對齊畫面左上角
-            this.container.scrollLeft = minX * this.canvasZoom;
-            this.container.scrollTop = minY * this.canvasZoom;
-        } else {
-            this.container.scrollLeft = centerX * this.canvasZoom - containerWidth / 2;
-            this.container.scrollTop = centerY * this.canvasZoom - containerHeight / 2;
-        }
+        this.container.scrollLeft = centerX * this.canvasZoom - containerWidth / 2;
+        this.container.scrollTop = centerY * this.canvasZoom - containerHeight / 2;
 
         const percentage = Math.round(this.canvasZoom * 100);
         toast.success(`已適應螢幕 (${percentage}%)`);

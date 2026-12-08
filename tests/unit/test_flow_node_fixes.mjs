@@ -114,11 +114,12 @@ describe('Flex Carousel 長條型節點', () => {
     });
 });
 
-describe('整理後左上角對齊', () => {
-    it('整理版面用 topLeft：捲動到內容左上角，並提示怎麼框選一批節點', () => {
-        assert.match(fd, /fitScreen\(\{ topLeft = false \} = \{\}\) \{/);
-        assert.match(fd, /this\.container\.scrollLeft = minX \* this\.canvasZoom;\s*this\.container\.scrollTop = minY \* this\.canvasZoom;/);
-        assert.match(fd, /this\.fitScreen\(\{ topLeft: true \}\);/);
+describe('整理後放在畫布正中央', () => {
+    it('排好的整批平移到畫布中心，畫面也置中；提示怎麼框選一批節點', () => {
+        assert.match(fd, /const half = \(parseFloat\(this\.canvasContent\.style\.width\) \|\| 5000\) \/ 2;/);
+        assert.match(fd, /centerOn\(layoutFlow\([^\n]*\), sizes, half, half\)/);
+        assert.match(fd, /this\.fitScreen\(\);\s*toast\.success\('已整理版面/);
+        assert.doesNotMatch(fd, /topLeft/);
         assert.match(fd, /按住 Alt（Mac 是 Option）/);
     });
 });
