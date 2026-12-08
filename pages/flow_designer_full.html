@@ -93,6 +93,19 @@
             z-index: 1000 !important;
         }
 
+        /* 選到的節點、連到它的線發光；線另一頭的節點淡淡地亮 */
+        #flow-canvas .flow-node.fd-glow {
+            box-shadow: 0 0 0 3px rgba(52, 152, 219, 0.55), 0 0 22px 6px rgba(52, 152, 219, 0.55) !important;
+            z-index: 900;
+        }
+        #flow-canvas .flow-node.fd-glow-neighbor {
+            box-shadow: 0 0 0 2px rgba(52, 152, 219, 0.3), 0 0 12px 2px rgba(52, 152, 219, 0.3) !important;
+        }
+        .edge-path.fd-edge-glow {
+            stroke-width: 4px !important;
+            filter: drop-shadow(0 0 4px rgba(52, 152, 219, 0.95)) drop-shadow(0 0 8px rgba(52, 152, 219, 0.6)) !important;
+        }
+
         .node-header {
             font-weight: bold;
             margin-bottom: 8px;

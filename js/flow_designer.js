@@ -12,6 +12,7 @@ import { showLoader, hideLoader } from './shared/loader.js';
 import { extractFlexButtons } from '../helper/flex_buttons.js';
 import { layoutFlow, centerOn, placeUnderBubbles } from '../helper/flow_layout.js';
 import { collectOwnedDescendants } from '../helper/flow_delete.js';
+import { highlightSets } from '../helper/flow_highlight.js';
 import { uniqueKeyword, findKeywordByText, keywordFromPostback } from '../helper/flow_keyword.js';
 import { dataLoader } from './flow_designer_data_loader.js';
 import FlowNodeAdapter from './flow_node_adapter.js';
@@ -585,9 +586,7 @@ export class FlowDesigner {
                     }
                 }
             });
-
-            if (this.selectedNodes.length > 0) {
-            }
+            this.refreshHighlight();
         };
 
         // Alt + 滑鼠按下 - 開始框選
@@ -607,6 +606,7 @@ export class FlowDesigner {
                         const element = document.getElementById(node.id);
                         if (element) element.classList.remove('multi-selected');
                     });
+                    this.refreshHighlight();
                 }
 
                 e.preventDefault();
@@ -662,6 +662,7 @@ export class FlowDesigner {
                     const element = document.getElementById(node.id);
                     if (element) element.classList.remove('multi-selected');
                 });
+                this.refreshHighlight();
             }
         });
     }
@@ -756,10 +757,7 @@ export class FlowDesigner {
                 this.hideSidebar();
                 // 取消選中狀態
                 this.selectedNode = null;
-                // 移除所有節點的選中樣式
-                document.querySelectorAll('.flow-node').forEach(el => {
-                    el.style.boxShadow = '0 2px 8px rgba(0,0,0,0.1)';
-                });
+                this.refreshHighlight();
             }
         });
 
@@ -1711,6 +1709,7 @@ export class FlowDesigner {
                 }
             }, 10);
         }
+        this.refreshHighlight();
     }
 
     /**
@@ -2047,6 +2046,7 @@ export class FlowDesigner {
 
         // 再插入路徑（在上層）
         this.svgLayer.appendChild(path);
+        this.refreshHighlight();
 
         // 終點把手：拖到別的節點上 → 改接到那個節點（來源不變）
         const retargetHandle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
@@ -3368,21 +3368,30 @@ export class FlowDesigner {
     }
 
     /**
+     * 選到的節點發光，連到它的線也發光，線另一頭的節點淡淡地亮（helper/flow_highlight.js）。
+     * 選取、取消、重畫節點／線之後都呼叫它，所以樣式不會掉。
+     */
+    refreshHighlight() {
+        const ids = [...(this.selectedNodes || []).map(n => n.id), this.selectedNode];
+        const hl = highlightSets(ids, this.edges);
+        document.querySelectorAll('.flow-node').forEach(el => {
+            el.classList.toggle('fd-glow', hl.selected.has(el.id));
+            el.classList.toggle('fd-glow-neighbor', hl.neighbors.has(el.id));
+        });
+        if (!this.svgLayer) return;
+        this.svgLayer.querySelectorAll('path.edge-path').forEach(p => {
+            const on = hl.edges.has(p.id);
+            p.classList.toggle('fd-edge-glow', on);
+            if (on && p.parentNode) p.parentNode.appendChild(p); // 亮的線放最上面
+        });
+    }
+
+    /**
      * 選中節點
      */
     selectNode(nodeId) {
-        // 移除之前的選中狀態
-        document.querySelectorAll('.flow-node').forEach(el => {
-            el.style.boxShadow = '0 2px 8px rgba(0,0,0,0.1)';
-        });
-
-        // 選中新節點
-        const element = document.getElementById(nodeId);
-        if (element) {
-            element.style.boxShadow = '0 0 0 3px rgba(52, 152, 219, 0.3)';
-        }
-
         this.selectedNode = nodeId;
+        this.refreshHighlight();
         this.showNodeProperties(nodeId);
         const picked = this.nodes.find(n => n.id === nodeId);
         if (picked && picked.type === NodeTypes.RICHMENU) this.checkRichmenuDrift(picked);
@@ -4833,10 +4842,7 @@ export class FlowDesigner {
             el.remove();
             this.renderNode(node);
             this.updateConnectedEdges(nodeId);
-            if (this.selectedNode === nodeId) {
-                const fresh = document.getElementById(nodeId);
-                if (fresh) fresh.style.boxShadow = '0 0 0 3px rgba(52, 152, 219, 0.3)';
-            }
+            this.refreshHighlight();
         }
         this.saveToLocalStorage();
     }
