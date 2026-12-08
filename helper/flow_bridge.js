@@ -579,7 +579,7 @@ function sameImagemapAction(a, b) {
 }
 
 /**
- * 依畫布上「Imagemap 區域 → 節點」的連線，算出要存回 /imagemap/save 的新 actions 與變更清單。
+ * 依畫布上「Imagemap 區域 → 節點」的連線，算出要存回 /imagemap/save-one 的新 actions 與變更清單。
  * 沒連線或仍接著原本展開出來的節點 → 維持原動作；改接到別的節點 → 換成該節點的動作。
  *
  * @param {object} params

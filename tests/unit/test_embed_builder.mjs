@@ -96,8 +96,10 @@ describe('編輯器網址', () => {
 });
 
 describe('四個編輯器存檔成功時都會通知', () => {
-    it('Flex：同步成功、重新載入清單之後', () => {
-        assert.match(read('js/flex_builder.js'), /await loadAndRenderInitialList\(getUserId\(\)\);\s*updateSyncButtonState\(\);[^\n]*\n\s*notifyEmbedSaved\('flex'\);/);
+    it('Flex：一筆存好（或刪除、複製）之後；載入對方版本不算', () => {
+        const fb = read('js/flex_builder.js');
+        assert.match(fb, /showNotification\("✅ 已儲存", "success"\);\s*notifyEmbedSaved\('flex'\);\s*\} else if \(r\.status === 'reload'\)/);
+        assert.equal(fb.match(/notifyEmbedSaved\('flex'\)/g).length, 3);
     });
     it('Imagemap：result.success 才通知', () => {
         assert.match(read('js/imagemap_builder.js'), /if \(result\.success\) \{\s*toast\.success\([^\n]*\n\s*notifyEmbedSaved\('imagemap'\);/);

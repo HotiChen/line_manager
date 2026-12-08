@@ -25,13 +25,7 @@ function renderSavedFlexList() {
     card.className = 'card mb-2 p-2';
     card.dataset.id = item.id;
 
-    if (item.isDeleted) {
-      card.classList.add('bg-light', 'text-muted');
-      card.style.opacity = '0.6';
-      card.style.cursor = 'not-allowed';
-    } else {
-      card.style.cursor = 'pointer';
-    }
+    card.style.cursor = 'pointer';
 
     // NEW: Highlighting logic is now part of the render function
     if (currentFlex && item.id === currentFlex.id) {
@@ -47,23 +41,6 @@ function renderSavedFlexList() {
     title.className = 'fw-bold';
     title.textContent = `${index + 1}. ${item.title || item.name || '未命名'} `;
     titleContainer.appendChild(title);
-
-    if (item.isDeleted) {
-      const badge = document.createElement('span');
-      badge.className = 'badge bg-danger ms-2';
-      badge.textContent = '刪除';
-      titleContainer.appendChild(badge);
-    } else if (item.isNew) {
-      const badge = document.createElement('span');
-      badge.className = 'badge bg-success ms-2';
-      badge.textContent = '新增';
-      titleContainer.appendChild(badge);
-    } else if (item.isUpdated) {
-      const badge = document.createElement('span');
-      badge.className = 'badge bg-warning text-dark ms-2';
-      badge.textContent = '修改';
-      titleContainer.appendChild(badge);
-    }
 
     row.appendChild(titleContainer);
     card.appendChild(row);
@@ -151,7 +128,7 @@ let isFetchingFlexList = false;
  * Pre-conditions:
  * - userId 不得為空。不可並行重複呼叫。
  * Post-conditions:
- * - 取得資料後標記為 clean 狀態 (isNew/isUpdated = false) 並存放於 allFlexMessages。
+ * - 取得資料後存放於 allFlexMessages（每筆帶 rev，存檔時用來偵測別人改過）。
  */
 async function loadAndRenderInitialList(userId) {
   if (!userId) {
@@ -164,7 +141,7 @@ async function loadAndRenderInitialList(userId) {
   try {
     LoadingManager.show('flex-fetch', '正在從後端讀取列表...');
     const messages = await fetchMessageListByType("flex", userId);
-    allFlexMessages = messages.map(m => ({ ...m, isNew: false, isUpdated: false, isDeleted: false }));
+    allFlexMessages = messages.slice();
     renderSavedFlexList();
   } catch (e) {
     console.error("❌ 載入 Flex 列表失敗:", e);
@@ -192,6 +169,7 @@ import {
   createHistory, insertComponent, moveAt, duplicateAt, removeAt, addSection, MAX_BUBBLES,
 } from "../helper/flex_ops.js";
 import { flexProblems } from "../helper/flex_validate.js";
+import { saveItem, deleteItem } from "../helper/item_sync.js";
 import { apiBase, debug, getUserId, setUserId } from "../helper/state.js";
 import { api } from "../helper/api.client.js";
 import {
@@ -405,13 +383,51 @@ function updateBubbleCount() {
 
 import { showLoader, hideLoader, LoadingManager } from './shared/loader.js';
 
+/** 一筆一筆存（helper/item_sync.js）：api.post 包成 {status, body}，錯誤自己處理 */
+async function postRaw(endpoint, body) {
+  const res = await api.post(endpoint, body, { rawResponse: true, showErrorToast: false });
+  let json = null;
+  try { json = await res.json(); } catch { /* 下面以 status 判斷 */ }
+  return { status: res.status, body: json };
+}
+const revOf = (item) => (item && Number.isInteger(item.rev) ? item.rev : 0);
+/** 舊版留下的本機旗標不送後端 */
+function stripLocal(item) {
+  const { isNew: _n, isUpdated: _u, isDeleted: _d, ...rest } = item;
+  return rest;
+}
+/** 存好（或載入對方版本）後放回列表：換掉 replaceId 那筆，否則插在 afterId 後面或最後 */
+function putInList(item, replaceId, afterId = null) {
+  const i = replaceId ? allFlexMessages.findIndex(m => m.id === replaceId) : -1;
+  if (i >= 0) allFlexMessages[i] = item;
+  else {
+    const j = afterId ? allFlexMessages.findIndex(m => m.id === afterId) : -1;
+    if (j >= 0) allFlexMessages.splice(j + 1, 0, item);
+    else allFlexMessages.push(item);
+  }
+  clearMessageCache();
+}
+/** 編輯區換成這一筆（null = 清空） */
+function loadIntoEditor(item) {
+  currentFlex = item;
+  flexJson = item ? JSON.parse(JSON.stringify(item.contents)) : {};
+  originalFlexJson = JSON.parse(JSON.stringify(flexJson));
+  selectedPath = null;
+  resetHistory();
+  const nameInput = document.getElementById('flex-name');
+  if (nameInput) nameInput.value = item ? (item.title || item.name || '') : '';
+  renderPreview();
+  renderSavedFlexList();
+  updateButtonStates();
+}
+
 // NEW: Centralized function to update button states based on selection
 function updateButtonStates() {
   const cloneBtn = document.getElementById('clone-list-item-btn');
   const deleteBtn = document.getElementById('delete-flex-btn');
 
   // Buttons should be enabled only when a valid (non-deleted) item is selected
-  const isItemSelected = currentFlex && !currentFlex.isDeleted;
+  const isItemSelected = !!currentFlex;
 
   if (cloneBtn) {
     cloneBtn.disabled = !isItemSelected;
@@ -440,26 +456,6 @@ function checkUnsavedChanges() {
     statusEl.classList.remove('d-none');
   } else {
     statusEl.classList.add('d-none');
-  }
-}
-
-// 更新同步按鈕狀態（顯示待同步數量）
-function updateSyncButtonState() {
-  const syncBtn = document.getElementById("sync-flex-btn");
-  if (!syncBtn) return;
-
-  const changedCount = allFlexMessages.filter(item =>
-    item.isNew || item.isUpdated || item.isDeleted
-  ).length;
-
-  if (changedCount > 0) {
-    setInnerHTML(syncBtn, `☁️ 同步到 LINE <span class="badge bg-light text-dark ms-1">${changedCount}</span>`);
-    syncBtn.classList.remove('btn-outline-success');
-    syncBtn.classList.add('btn-warning');
-  } else {
-    setInnerHTML(syncBtn, '☁️ 同步到 LINE');
-    syncBtn.classList.remove('btn-warning');
-    syncBtn.classList.add('btn-outline-success');
   }
 }
 
@@ -541,11 +537,6 @@ export async function pageInit(pageData) {
         return;
       }
 
-      if (item.isDeleted) {
-        showNotification("此訊息已被標記為刪除，無法載入", "warning");
-        return;
-      }
-
       const isDirty = JSON.stringify(flexJson) !== JSON.stringify(originalFlexJson);
       if (isDirty && currentFlex) {
         const confirmed = await showConfirm({
@@ -580,7 +571,7 @@ export async function pageInit(pageData) {
   // "Update to List" button
   const updateListBtn = document.getElementById("update-list-btn");
   if (updateListBtn) {
-    updateListBtn.addEventListener("click", () => {
+    updateListBtn.addEventListener("click", async () => {
       const name = document.getElementById("flex-name").value.trim();
       if (!name) {
         showNotification("請為此 Flex Message 命名", "error");
@@ -588,34 +579,27 @@ export async function pageInit(pageData) {
       }
       if (!passesCheck(flexJson)) return;
 
-      if (currentFlex) {
-        // Update existing item
-        currentFlex.title = name;
-        currentFlex.name = name;
-        currentFlex.contents = JSON.parse(JSON.stringify(flexJson));
-        if (!currentFlex.isNew) { // Don't overwrite the 'new' status
-          currentFlex.isUpdated = true;
+      await withButtonLoading(updateListBtn, async () => {
+        const item = currentFlex
+          ? { ...stripLocal(currentFlex), name, title: name, contents: JSON.parse(JSON.stringify(flexJson)) }
+          : { name, title: name, altText: name, contents: JSON.parse(JSON.stringify(flexJson)) };
+        const r = await saveItem({
+          post: postRaw, confirm: showConfirm, endpoint: '/flex/save',
+          item, baseRev: currentFlex ? revOf(currentFlex) : null, label: name,
+        });
+        if (r.status === 'saved') {
+          putInList(r.item, currentFlex ? currentFlex.id : null);
+          loadIntoEditor(r.item);
+          showNotification("✅ 已儲存", "success");
+          notifyEmbedSaved('flex');
+        } else if (r.status === 'reload') {
+          putInList(r.current, currentFlex.id);
+          loadIntoEditor(r.current);
+          showNotification("已載入對方的版本", "info");
+        } else if (r.status === 'error') {
+          showNotification(`❌ 儲存失敗：${r.message}`, "error");
         }
-      } else {
-        // Add new item
-        const newFlex = {
-          id: `local_${Date.now()} `,
-          name: name,
-          title: name,
-          contents: JSON.parse(JSON.stringify(flexJson)),
-          isNew: true,
-          isUpdated: false,
-          isDeleted: false,
-        };
-        allFlexMessages.push(newFlex);
-        currentFlex = newFlex; // Set the new one as current
-      }
-
-      originalFlexJson = JSON.parse(JSON.stringify(flexJson)); // Update clean state
-      showNotification("✅ 已儲存修改", "success");
-      renderSavedFlexList();
-      checkUnsavedChanges(); // 更新狀態顯示
-      updateSyncButtonState(); // 更新同步按鈕
+      }, '儲存中...');
     });
   }
 
@@ -628,126 +612,63 @@ export async function pageInit(pageData) {
         return;
       }
 
+      const label = currentFlex.title || currentFlex.name || '未命名';
       const confirmed = await showConfirm({
-        title: '標記刪除',
-        message: `確定要將「${currentFlex.title}」標記為刪除嗎？\n變更將在點擊「上傳」後生效。`,
-        type: 'danger'
+        title: '刪除 Flex',
+        message: `確定要刪除「${label}」嗎？`,
+        type: 'danger',
+        confirmText: '刪除',
       });
       if (!confirmed) return;
 
-      currentFlex.isDeleted = true;
-
-      // Reset editor
-      currentFlex = null;
-      flexJson = {};
-      originalFlexJson = {};
-      resetHistory();
-      document.getElementById('flex-name').value = '';
-      renderPreview();
-
-      showNotification("已在列表中標記為刪除", "info");
-      renderSavedFlexList();
-      updateButtonStates();
-    });
-  }
-
-  // "Upload Changes to Backend" button
-  const syncFlexBtn = document.getElementById("sync-flex-btn");
-  if (syncFlexBtn) {
-    syncFlexBtn.addEventListener("click", async () => {
-      if (!getUserId()) { // Use module-level userId
-        showNotification("無法獲取使用者 ID", "error");
-        return;
-      }
-
-      const confirmed = await showConfirm({
-        title: '確認上傳',
-        message: '確定要將目前的變更上傳到後台嗎？這將會覆寫後台的資料。',
-        type: 'warning',
-        confirmText: '上傳'
-      });
-      if (!confirmed) return;
-
-      // 1. Filter out deleted items
-      let payload = allFlexMessages.filter(item => !item.isDeleted);
-
-      // 2. Clean up local-only flags before sending
-      payload = payload.map(item => {
-        const { isNew, isUpdated, isDeleted, ...itemToSend } = item;
-        // By no longer deleting the ID, the locally generated ID becomes permanent.
-        return itemToSend;
-      });
-      const changedIds = new Set(allFlexMessages.filter(i => !i.isDeleted && (i.isNew || i.isUpdated)).map(i => i.id));
-      const broken = payload.filter(item => flexProblems(item.contents).errors.length > 0);
-      const brokenChanged = broken.filter(item => changedIds.has(item.id));
-      if (brokenChanged.length) {
-        showNotification(`「${brokenChanged.map(i => i.title || i.name).join('」「')}」還有 LINE 會退回的地方，先改好再同步`, 'error');
-        return;
-      }
-
-
-      await withButtonLoading(syncFlexBtn, async () => {
-        try {
-          const result = await api.post('/flex/sync', { flexs: payload });
-
-          if (!result.success) {
-            throw new Error(result.error || "同步失敗");
-          }
-
-          showNotification("✅ 成功同步變更到後台！", "success");
-
-          // CRITICAL FIX: Clear the cache before reloading the list
+      await withButtonLoading(deleteFlexBtn, async () => {
+        const target = currentFlex;
+        const r = await deleteItem({
+          post: postRaw, confirm: showConfirm, endpoint: '/flex/delete',
+          body: { id: target.id, baseRev: revOf(target) }, label,
+        });
+        if (r.status === 'deleted') {
+          allFlexMessages = allFlexMessages.filter(i => i.id !== target.id);
           clearMessageCache();
-
-          // Reload everything from the server to get a fresh, clean state
-          await loadAndRenderInitialList(getUserId());
-          updateSyncButtonState(); // 更新同步按鈕狀態
+          loadIntoEditor(null);
+          showNotification("已刪除", "success");
           notifyEmbedSaved('flex');
-
-        } catch (err) {
-          console.error("❌ 同步失敗:", err);
-          showNotification(`❌ 同步失敗: ${err.message}`, "error");
+        } else if (r.status === 'reload') {
+          putInList(r.current, target.id);
+          loadIntoEditor(r.current);
+          showNotification("已載入對方的版本", "info");
+        } else if (r.status === 'error') {
+          showNotification(`❌ 刪除失敗：${r.message}`, "error");
         }
-      }, '同步中...');
+      }, '刪除中...');
     });
   }
 
   // "Clone Current Flex" button
   const cloneListItemBtn = document.getElementById("clone-list-item-btn");
   if (cloneListItemBtn) {
-    cloneListItemBtn.addEventListener("click", () => {
+    cloneListItemBtn.addEventListener("click", async () => {
       if (!currentFlex) {
         showNotification("請先從列表中選擇一個要複製的 Flex Message", "warning");
         return;
       }
 
-      // Create a deep copy of the current flex message
-      const clone = JSON.parse(JSON.stringify(currentFlex));
-
-      // Modify properties for the new clone
-      clone.id = `local_${Date.now()} `;
-      clone.title = `${currentFlex.title} (複製)`;
-      clone.name = clone.title;
-      clone.isNew = true;
-      clone.isUpdated = false;
-      clone.isDeleted = false;
-
-      // Find the index of the current item to insert the clone after it
-      const currentIndex = allFlexMessages.findIndex(item => item.id === currentFlex.id);
-
-      if (currentIndex !== -1) {
-        allFlexMessages.splice(currentIndex + 1, 0, clone);
-      } else {
-        // Fallback: just add to the end if the original couldn't be found
-        allFlexMessages.push(clone);
-      }
-
-      // Set the new clone as the current item
-      currentFlex = clone;
-
-      showNotification(`已複製「${clone.title}」`, "success");
-      renderSavedFlexList(); // Re-render the list to show the new item and highlight
-      updateButtonStates();
+      const title = `${currentFlex.title || currentFlex.name || '未命名'} (複製)`;
+      const { id: _id, rev: _rev, ...rest } = stripLocal(currentFlex);
+      await withButtonLoading(cloneListItemBtn, async () => {
+        const r = await saveItem({
+          post: postRaw, confirm: showConfirm, endpoint: '/flex/save',
+          item: { ...JSON.parse(JSON.stringify(rest)), title, name: title }, baseRev: null, label: title,
+        });
+        if (r.status === 'saved') {
+          putInList(r.item, null, currentFlex.id);
+          loadIntoEditor(r.item);
+          showNotification(`已複製「${title}」`, "success");
+          notifyEmbedSaved('flex');
+        } else if (r.status === 'error') {
+          showNotification(`❌ 複製失敗：${r.message}`, "error");
+        }
+      }, '複製中...');
     });
   }
 
@@ -970,8 +891,8 @@ export async function pageInit(pageData) {
   if (clearCacheBtn) {
     clearCacheBtn.addEventListener('click', () => {
       clearMessageCache();
-      showNotification('🧹 快取已清除！正在重新載入列表...', 'info');
-      renderSavedFlexList();
+      showNotification('正在重新讀取列表...', 'info');
+      loadAndRenderInitialList(getUserId());
     });
   }
 

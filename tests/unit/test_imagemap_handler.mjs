@@ -82,7 +82,9 @@ describe('worker_src/handler/imagemap.js — Flow Designer 寫回用的既有端
         assert.deepEqual(back.actions[2], target.actions[2]);
         assert.equal(back.altText, '服務項目');
         assert.deepEqual(back.baseSize, target.baseSize);
-        assert.deepEqual(listBody.imagemaps[1], other);
+        // 沒改的那則原封不動（rev 沿用：第一次存是 1，沒變就不往上）
+        assert.deepEqual(listBody.imagemaps[1], { ...other, rev: 1 });
+        assert.equal(back.rev, 2, '改過的那則 rev 往上');
     });
 
     it('同一個 bot 的另一位成員讀得到剛寫回的內容', async () => {

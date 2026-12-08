@@ -95,8 +95,8 @@ describe('flex.js — 已切換到 bot_store', () => {
         const req = post('/flex/sync', { flexs: [{ id: 'f1', name: 'A' }] });
         await flexHandler.route(req, env, USER, '/flex/sync');
 
-        assert.deepEqual(await readRaw(env, BotKeys.flexList(BOT)), [{ id: 'f1', name: 'A' }]);
-        assert.deepEqual(await readRaw(env, V1Keys.flexList(USER)), [{ id: 'f1', name: 'A' }]);
+        assert.deepEqual(await readRaw(env, BotKeys.flexList(BOT)), [{ id: 'f1', name: 'A', rev: 1 }]);
+        assert.deepEqual(await readRaw(env, V1Keys.flexList(USER)), [{ id: 'f1', name: 'A', rev: 1 }]);
     });
 
     it('算不出 botId 時仍可運作，且不寫出 bot 命名空間', async () => {
@@ -104,7 +104,7 @@ describe('flex.js — 已切換到 bot_store', () => {
         const req = post('/flex/sync', { flexs: [{ id: 'f1', name: 'A' }] });
         await flexHandler.route(req, bare, USER, '/flex/sync');
 
-        assert.deepEqual(await readRaw(bare, V1Keys.flexList(USER)), [{ id: 'f1', name: 'A' }]);
+        assert.deepEqual(await readRaw(bare, V1Keys.flexList(USER)), [{ id: 'f1', name: 'A', rev: 1 }]);
         assert.deepEqual(
             [...bare.KV_LINE_STORAGE._store.keys()].filter(k => k.startsWith('bot:')),
             []
@@ -150,8 +150,8 @@ describe('imagemap.js — 已切換到 bot_store', () => {
         await imagemapHandler.route(
             post('/imagemap/save', { imagemaps: [{ name: 'A' }] }), env, USER, '/imagemap/save'
         );
-        assert.deepEqual(await readRaw(env, BotKeys.imagemaps(BOT)), [{ name: 'A' }]);
-        assert.deepEqual(await readRaw(env, V1Keys.imagemap(USER)), [{ name: 'A' }]);
+        assert.deepEqual(await readRaw(env, BotKeys.imagemaps(BOT)), [{ name: 'A', rev: 1 }]);
+        assert.deepEqual(await readRaw(env, V1Keys.imagemap(USER)), [{ name: 'A', rev: 1 }]);
     });
 
     it('兩邊都沒有時回空陣列', async () => {

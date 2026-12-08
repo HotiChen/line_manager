@@ -6600,7 +6600,7 @@ export class FlowDesigner {
     }
 
     /**
-     * 把畫布上「Imagemap 區域 → 節點」的改接存回圖文訊息（既有的 /imagemap/save，整份清單覆寫）。
+     * 把畫布上「Imagemap 區域 → 節點」的改接存回圖文訊息（/imagemap/save-one，只存這一則，帶 rev 防互蓋）。
      * LINE 的圖文訊息只接受 uri / message，型別檢查在連線時就擋過一次，這裡是最後一道。
      */
     async writeBackImagemap(nodeId) {
@@ -6682,17 +6682,25 @@ export class FlowDesigner {
     }
 
     async _submitImagemapWriteBack(node, plan, saved) {
-        const imagemaps = saved.map(i => (i && i.baseUrl === node.data.baseUrl ? { ...i, actions: plan.actions } : i));
+        // 只存這一則（/imagemap/save-one），帶讀到時的 rev：讀完到按確認之間若有人在圖文訊息編輯器存過，
+        // 後端回 409，不會把對方的修改蓋掉（以前整份清單覆寫，連別則的修改也一起蓋）
+        const current = saved.find(i => i && i.baseUrl === node.data.baseUrl);
+        const item = { ...current, actions: plan.actions };
+        const baseRev = Number.isInteger(current && current.rev) ? current.rev : 0;
 
         // rawResponse：自己處理錯誤，才能把 HTTP 狀態與伺服器講的原因直接說給人看
         // （ApiClient 預設只丟一個 `HTTP 500`，出事時查不出是哪一種）
         let res;
         try {
-            res = await api.post('/imagemap/save', { imagemaps }, { rawResponse: true, showErrorToast: false });
+            res = await api.post('/imagemap/save-one', { item, baseRev }, { rawResponse: true, showErrorToast: false });
         } catch (err) {
             console.error('[writeBackImagemap] 送不出去:', err);
             const why = err && (err.message || err.type) ? (err.message || err.type) : String(err);
             toast.error(`寫回失敗：請求送不出去（${why}）。請確認網路，或重新整理頁面讓登入重新驗證。`);
+            return false;
+        }
+        if (res.status === 409) {
+            toast.error('這則圖文訊息剛剛在別處被改過或刪除了，請按「重設回目前設定」看最新的內容，再改接、寫回');
             return false;
         }
         if (!res.ok) {

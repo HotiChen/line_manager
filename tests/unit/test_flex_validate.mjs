@@ -101,8 +101,10 @@ describe('Flex 編輯頁接上檢查（來源檢查；畫面行為用 Playwright
     const { readFileSync } = await import('node:fs');
     const fb = readFileSync(new URL('../../js/flex_builder.js', import.meta.url), 'utf8');
 
-    it('儲存修改、同步前都檢查，有錯就擋', () => {
-        assert.match(fb, /if \(!passesCheck\(flexJson\)\) return;/);
-        assert.match(fb, /const broken = payload\.filter\(item => flexProblems\(item\.contents\)\.errors\.length > 0\);/);
+    it('儲存前檢查，有錯就擋；一筆一筆存（不再整份同步）', () => {
+        assert.match(fb, /if \(!passesCheck\(flexJson\)\) return;\n\n {6}await withButtonLoading\(updateListBtn/);
+        assert.match(fb, /endpoint: '\/flex\/save'/);
+        assert.match(fb, /endpoint: '\/flex\/delete'/);
+        assert.doesNotMatch(fb, /\/flex\/sync|local_/);
     });
 });
