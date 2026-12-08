@@ -3,6 +3,7 @@
 
 import { existingChoices, hasExistingSource, EXISTING_SOURCES, BUILDER_PAGES, builderKindFor, builderUrl } from './flow_add_menu.js';
 import { readEmbedSaved, newlyAdded } from '../helper/embed.js';
+import { planPublishAll } from '../helper/publish_all.js';
 import { NEW_AREA_TARGETS, NEW_BLANK, buttonKeywordName, toMenuRect, newAreaProblem, validateNewAreas } from '../helper/richmenu_area_draw.js';
 import { apiBase, liffId as configLiffId } from '../env/config.js';
 import { getUserId, setUserId } from '../helper/state.js';
@@ -5221,7 +5222,7 @@ export class FlowDesigner {
      * - 將狀態保存在 LocalStorage 中。
      */
     async saveFlow() {
-        if (this.isSaving) return;
+        if (this.isSaving) return false;
         this.isSaving = true;
         const flowData = {
             id: this.flowId,
@@ -5239,12 +5240,154 @@ export class FlowDesigner {
             this.saveToLocalStorage();
             this.isDirty = false;
             toast.success('✅ 流程已儲存');
+            return true;
         } catch (err) {
             console.error('儲存失敗:', err);
             toast.error('❌ 儲存失敗: ' + err.message);
+            return false;
         } finally {
             this.isSaving = false;
         }
+    }
+
+    /**
+     * 全部發佈到 LINE：關鍵字 → Imagemap → Rich Menu → 存 Flow，一個按鈕照順序做完（helper/publish_all.js）。
+     * 先列清單給人確認；有擋的不能按。執行時失敗就停，列出哪些做了、哪些沒做。
+     */
+    async publishAll() {
+        showLoader('檢查要發佈的內容…');
+        let plan;
+        let aliases = [];
+        const drift = [];
+        let savedImagemaps = [];
+        try {
+            aliases = await this.loadAliases();
+            const published = await dataLoader.reloadData('keyword');
+            plan = planPublishAll({ nodes: this.nodes, edges: this.edges, aliases, publishedKeywords: Array.isArray(published) ? published : [] });
+            // 在別處改過的選單／Imagemap：寫回會蓋掉那邊的修改，先擋
+            for (const m of plan.menus) {
+                const node = this.nodes.find(n => n.id === m.nodeId);
+                const live = await this.resolveLiveRichmenu(node);
+                if (!live) { drift.push(`選單「${m.name}」在 LINE 上找不到，請先按「重設回目前設定」或重新選擇`); continue; }
+                if (live.via !== 'id' || richMenuButtonsDiffer(node.data.buttons, live.menu.areas).changed) {
+                    drift.push(`選單「${m.name}」在別處改過，請先點它按「重設回目前設定」再改接`);
+                }
+            }
+            if (plan.imagemaps.length) savedImagemaps = await this.fetchSavedImagemaps();
+            for (const im of plan.imagemaps) {
+                const node = this.nodes.find(n => n.id === im.nodeId);
+                const current = savedImagemaps.find(i => i && i.baseUrl === node.data.baseUrl);
+                if (!current) drift.push(`Imagemap「${im.name}」找不到（可能已被刪除）`);
+                else if (imagemapAreasDiffer(node.data.actions, current.actions || []).changed) drift.push(`Imagemap「${im.name}」在編輯器改過，請先點它按「重設回目前設定」再改接`);
+            }
+        } catch (err) {
+            console.error('[publishAll] 檢查失敗:', err);
+            toast.error('讀取 LINE 上目前的設定失敗，請稍後再試');
+            return;
+        } finally {
+            hideLoader();
+        }
+
+        const blockers = [...plan.blockers, ...drift];
+        const { bsModal, body, footer } = this._createDomModal('全部發佈到 LINE', 'bi-cloud-upload text-warning');
+        const line = (cls, text, parent = body) => { const el = document.createElement('div'); el.className = cls; el.textContent = text; parent.appendChild(el); return el; };
+
+        if (blockers.length) {
+            const box = line('alert alert-danger small', '先處理這些，才能發佈：');
+            blockers.forEach(b => line('mt-1', `• ${b}`, box));
+        }
+        if (plan.skipped.length) {
+            const box = line('alert alert-warning small', '這些關鍵字節點不會發佈：');
+            plan.skipped.forEach(s => line('mt-1', `• ${s.keyword}：${s.reason}`, box));
+        }
+
+        // 照執行順序列出每一步
+        const steps = [];
+        for (const r of plan.rules) {
+            steps.push({ label: `關鍵字「${r.keyword}」${r.buttonOnly ? '（只限按鈕）' : ''}：${r.replies.length} 則回覆${r.quickReplyId ? '＋Quick Reply' : ''}`, run: async () => {
+                const res = await api.post('/keyword/save', r);
+                return !!(res && res.success);
+            } });
+        }
+        for (const im of plan.imagemaps) {
+            steps.push({ label: `Imagemap「${im.name}」：改 ${im.plan.changes.length} 個區域`, run: async () => {
+                const node = this.nodes.find(n => n.id === im.nodeId);
+                const saved = await this.fetchSavedImagemaps();
+                return this._submitImagemapWriteBack(node, im.plan, saved);
+            } });
+        }
+        for (const m of plan.menus) {
+            steps.push({ label: `Rich Menu「${m.name}」：改 ${m.plan.changes.length} 格（LINE 會換一個新的選單 ID）`, run: async () => {
+                const node = this.nodes.find(n => n.id === m.nodeId);
+                return this._submitRichmenuWriteBack(node, m.plan, aliases);
+            } });
+        }
+        steps.push({ label: '存 Flow', run: () => this.saveFlow() });
+
+        if (plan.empty) line('alert alert-info small', '畫布上沒有要發佈到 LINE 的東西，只會存 Flow。');
+        line('mb-1', '會照這個順序做：');
+        const ol = document.createElement('ol');
+        ol.className = 'small';
+        for (const step of steps) {
+            const li = document.createElement('li');
+            const status = document.createElement('span');
+            status.className = 'me-1';
+            const text = document.createElement('span');
+            text.textContent = step.label;
+            li.append(status, text);
+            ol.appendChild(li);
+            step.el = li;
+            step.status = status;
+        }
+        body.appendChild(ol);
+        line('small text-muted', '中途失敗會停在那一步；已經做好的不會被弄壞，修好後再按一次就好。');
+
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'btn btn-secondary';
+        cancel.setAttribute('data-bs-dismiss', 'modal');
+        cancel.textContent = '關閉';
+        footer.appendChild(cancel);
+        if (!blockers.length) {
+            const go = document.createElement('button');
+            go.type = 'button';
+            go.className = 'btn btn-warning';
+            go.textContent = `開始發佈（${steps.length} 步）`;
+            go.onclick = async () => {
+                go.disabled = true;
+                cancel.disabled = true;
+                go.textContent = '發佈中…';
+                const result = await this._runPublishSteps(steps);
+                cancel.disabled = false;
+                go.remove();
+                line(result.failed ? 'alert alert-danger small mt-2' : 'alert alert-success small mt-2',
+                    result.failed ? `做了 ${result.done} 步，第 ${result.done + 1} 步失敗，後面的沒做。修好後再按一次「全部發佈到 LINE」。` : `全部完成（${result.done} 步）。`);
+                try { await dataLoader.reloadData('keyword'); } catch { /* 下次再載 */ }
+            };
+            footer.appendChild(go);
+        }
+        bsModal.show();
+    }
+
+    /** 照順序執行；失敗就停，後面的標成沒做 */
+    async _runPublishSteps(steps) {
+        const mark = (step, icon, note = '') => { step.status.textContent = icon; if (note) step.status.title = note; };
+        let failed = false;
+        let done = 0;
+        for (const step of steps) {
+            if (failed) { mark(step, '⏸', '沒做（前面失敗）'); continue; }
+            mark(step, '⏳');
+            let ok = false;
+            try { ok = await step.run(); } catch (err) { console.error('[publishAll] 失敗:', step.label, err); ok = false; }
+            if (!ok) {
+                failed = true;
+                mark(step, '❌', '失敗');
+                continue;
+            }
+            mark(step, '✅');
+            done++;
+        }
+        return { done, failed };
     }
 
     /**
