@@ -9,6 +9,7 @@ import { getUserId, setUserId, apiBase } from "../helper/state.js";
 import { api, ApiClient } from "../helper/api.client.js";
 import { parseRichMenuCatalog, formatRichMenuAreaDisplay, withBuiltinActions } from "../helper/richmenu_catalog.js";
 import { RICHMENU_LAYOUT_PRESETS, generatePresetAreas } from "../helper/richmenu_presets.js";
+import { clampPoint } from "../helper/richmenu_draw.js";
 import { confirmWarning } from "../helper/modal.helper.js";
 import {
   detectBuilder,
@@ -493,7 +494,9 @@ const mouseCoordsEl = document.getElementById("mouse-coords");
 canvas.addEventListener('mousemove', (e) => {
   if (!drawing) return;
 
-  const mousePos = getMousePos(e);
+  const rawPos = getMousePos(e);
+  // 拖出圖外就貼在邊緣：框一直跟著滑鼠，不會停在原地
+  const mousePos = clampPoint(rawPos, canvas.width, canvas.height);
 
   mouseCoordsEl.style.display = "block";
   // 小標是 absolute，基準是圖片外框（嵌在 Flow 視窗裡時，外框離視窗左上角很遠）
@@ -501,8 +504,6 @@ canvas.addEventListener('mousemove', (e) => {
   mouseCoordsEl.style.left = (e.clientX - box.left + 10) + "px";
   mouseCoordsEl.style.top = (e.clientY - box.top + 10) + "px";
   mouseCoordsEl.textContent = `(${Math.round(mousePos.x)}, ${Math.round(mousePos.y)})`;
-
-  if (!isMouseInsideCanvas(mousePos)) return;
 
   const rectStartPoint = {
     x: Math.min(startPoint.x, mousePos.x),
@@ -519,29 +520,36 @@ canvas.addEventListener('mousemove', (e) => {
     },
   };
 
-  if (!isValidArea(tempArea)) return;
-
+  // 重疊的地方不能放：照樣跟著滑鼠，只是填一層紅色提示
+  const valid = isValidArea(tempArea);
   redrawCanvasWithAreas();
 
   ctx.beginPath();
   ctx.setLineDash([6]);
   ctx.rect(rectStartPoint.x, rectStartPoint.y, rectWidth, rectHeight);
+  if (!valid) {
+    ctx.fillStyle = 'rgba(231, 76, 60, 0.2)';
+    ctx.fill();
+  }
   ctx.strokeStyle = "red";
   ctx.lineWidth = 2;
   ctx.stroke();
   ctx.setLineDash([]);
 });
 
-canvas.addEventListener('mouseup', (e) => {
+// 放在 document：放開在圖外也要結束；沒在畫（例如點既有區域開編輯視窗後放開）就不處理
+document.addEventListener('mouseup', (e) => {
   mouseCoordsEl.style.display = "none";
+  if (!drawing) return;
   drawing = false;
 
-  endPoint = getMousePos(e);
+  endPoint = clampPoint(getMousePos(e), canvas.width, canvas.height);
 
   const existingAreas = JSON.parse(sessionStorage.getItem("currentAreas")) || [];
 
   if (existingAreas.length >= 20) {
     toast.warning('最多只能選取20個區域');
+    redrawCanvasWithAreas();
     return;
   }
 
@@ -554,6 +562,7 @@ canvas.addEventListener('mouseup', (e) => {
 
   if (rectWidth < 100 || rectHeight < 10) {
     toast.warning("您的框框太小囉 ");
+    redrawCanvasWithAreas();
     return;
   }
 
@@ -578,6 +587,7 @@ canvas.addEventListener('mouseup', (e) => {
 
   if (hasOverlap) {
     toast.warning('區域不能重疊');
+    redrawCanvasWithAreas();
     return;
   }
 
