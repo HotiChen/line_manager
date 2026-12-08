@@ -48,7 +48,7 @@ function fieldFor(prop, node, commit) {
         input.classList.remove('is-invalid');
         err.textContent = '';
         writeProp(node, prop.key, r.value);
-        commit();
+        commit(prop.key);
     };
 
     if (prop.kind === 'enum' || prop.kind === 'bool') {
@@ -93,6 +93,12 @@ function fieldFor(prop, node, commit) {
     }
     wrap.appendChild(err);
     wrap._input = input;
+    // 一打開就標出現有的問題（例如新加的圖片還沒填網址、匯入的 JSON 有不合法的值），但不改 JSON
+    const initial = checkProp(prop, current === undefined ? null : current);
+    if (!initial.ok) {
+        input.classList.add('is-invalid');
+        err.textContent = initial.error;
+    }
     return wrap;
 }
 
@@ -156,7 +162,7 @@ function actionSection(node, type, ctx) {
         showError(problem);
         if (problem) return;
         if (next) node.action = next; else delete node.action;
-        commit();
+        commit('action');
     };
 
     const fromInputs = () => {
@@ -218,7 +224,7 @@ function tagSection(node, ctx) {
                 node.tags = node.tags.filter(v => v !== t);
                 if (!node.tags.length) delete node.tags;
                 draw();
-                ctx.commit();
+                ctx.commit('tags');
             });
             pills.appendChild(el('span', { class: 'badge rounded-pill bg-primary d-flex align-items-center', text: t }, x));
         }
@@ -230,7 +236,7 @@ function tagSection(node, ctx) {
         if (!list.includes(t)) node.tags = [...list, t];
         select.value = '';
         draw();
-        ctx.commit();
+        ctx.commit('tags');
     });
     Promise.resolve(typeof ctx.loadTags === 'function' ? ctx.loadTags() : [])
         .then(tags => { for (const t of tags || []) select.appendChild(el('option', { value: t.name, text: t.name })); })

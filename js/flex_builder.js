@@ -187,6 +187,10 @@ import { createNameCardComponent } from "../js/flexcards.js";
 import { renderFlexEditable, markSelected } from "./flex_editor_render.js";
 import { renderPropertyPanel } from "./flex_editor_panel.js";
 import { getAt, parsePath, bubbleOf } from "../helper/flex_path.js";
+import { renderStructure } from "./flex_editor_tree.js";
+import {
+  createHistory, insertComponent, moveAt, duplicateAt, removeAt, addSection,
+} from "../helper/flex_ops.js";
 import { apiBase, debug, getUserId, setUserId } from "../helper/state.js";
 import { api } from "../helper/api.client.js";
 import {
@@ -223,7 +227,7 @@ function showNotification(message, type = "info") {
 
 /**
  * 畫預覽（Tim 2026-12-08）：每個元件帶 data-flex-path，點了在右邊屬性面板編輯。
- * 參數只是為了相容舊的呼叫（renderPreview()），不再用 swiper。
+ * 每次重畫順便記一步復原（內容沒變就不記），所以所有改動（面板、結構、bubble 按鈕、匯入 JSON）都能復原。
  */
 function renderPreview() {
   const host = document.getElementById('fe-preview');
@@ -234,8 +238,66 @@ function renderPreview() {
     renderPanel();
   }
   host.replaceChildren(renderFlexEditable(flexJson, { selectedPath }));
+  editHistory.record(JSON.stringify(flexJson), pendingGroup);
+  pendingGroup = null;
+  renderTree();
   updateBubbleCount();
   checkUnsavedChanges();
+}
+
+// 復原／重做（helper/flex_ops.js createHistory）。換一份 Flex 時重來。
+const editHistory = createHistory();
+let pendingGroup = null; // 面板連續改同一欄位 → 合成一步
+
+function resetHistory() {
+  editHistory.reset(JSON.stringify(flexJson));
+}
+
+function renderTree() {
+  const tree = document.getElementById('fe-tree');
+  if (!tree) return;
+  renderStructure(tree, {
+    root: flexJson,
+    selectedPath,
+    canUndo: editHistory.canUndo(),
+    canRedo: editHistory.canRedo(),
+    select: (path) => selectPath(path),
+    act: (op, arg) => structureAction(op, arg),
+  });
+}
+
+/** 結構工具列、快捷鍵：改 JSON（helper/flex_ops.js），不合規則的跳提示、不動 */
+function structureAction(op, arg) {
+  if (op === 'undo' || op === 'redo') {
+    const state = op === 'undo' ? editHistory.undo() : editHistory.redo();
+    if (state === null) return;
+    const keep = selectedPath;
+    flexJson = JSON.parse(state);
+    renderPreview();
+    selectPath(keep);
+    return;
+  }
+  if (!selectedPath) {
+    showNotification('先點一個元件', 'warning');
+    return;
+  }
+  let result;
+  switch (op) {
+    case 'insert': result = insertComponent(flexJson, selectedPath, arg); break;
+    case 'up': result = moveAt(flexJson, selectedPath, -1); break;
+    case 'down': result = moveAt(flexJson, selectedPath, 1); break;
+    case 'duplicate': result = duplicateAt(flexJson, selectedPath); break;
+    case 'remove': result = removeAt(flexJson, selectedPath); break;
+    case 'section': result = addSection(flexJson, selectedPath, arg); break;
+    default: return;
+  }
+  if (result.error) {
+    showNotification(result.error, 'warning');
+    renderTree(); // 把下拉選單歸位
+    return;
+  }
+  renderPreview();
+  selectPath(result.path);
 }
 
 function isComponentAt(root, path) {
@@ -258,6 +320,7 @@ function selectPath(path) {
   const canvas = host && host.querySelector('.fe-canvas');
   if (canvas) markSelected(canvas, selectedPath);
   renderPanel();
+  renderTree();
 }
 
 let panelRoot = null; // 面板目前畫的是哪一份 flexJson、哪一個元件
@@ -272,7 +335,10 @@ function renderPanel() {
     root: flexJson,
     path: selectedPath,
     productCatalog,
-    commit: () => renderPreview(),
+    commit: (group) => {
+      pendingGroup = group ? `${(selectedPath || []).join('.')}@${group}` : null;
+      renderPreview();
+    },
     select: (path) => selectPath(path),
     loadTags: () => getTagList(getUserId()),
     uploadImage,
@@ -392,6 +458,18 @@ export async function pageInit(pageData) {
     const hit = e.target.closest('[data-flex-path]');
     if (hit && bindMark.contains(hit)) hit.classList.add('fe-hover');
   });
+  const onKey = (e) => {
+    if (!bindMark.isConnected) { document.removeEventListener('keydown', onKey); return; } // 已離開這一頁
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    if (document.querySelector('.modal.show')) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const k = e.key.toLowerCase();
+    if (mod && k === 'z') { e.preventDefault(); structureAction(e.shiftKey ? 'redo' : 'undo'); }
+    else if (mod && k === 'y') { e.preventDefault(); structureAction('redo'); }
+    else if (e.key === 'Delete' && selectedPath) { e.preventDefault(); structureAction('remove'); }
+  };
+  document.addEventListener('keydown', onKey);
   bindMark.addEventListener('mouseleave', () => {
     bindMark.querySelectorAll('.fe-hover').forEach(x => x.classList.remove('fe-hover'));
   });
@@ -433,6 +511,7 @@ export async function pageInit(pageData) {
       currentFlex = item;
       flexJson = JSON.parse(JSON.stringify(item.contents));
       originalFlexJson = JSON.parse(JSON.stringify(item.contents));
+      resetHistory();
       document.getElementById('flex-name').value = item.title || item.name || '';
 
       renderPreview();
@@ -513,6 +592,7 @@ export async function pageInit(pageData) {
       currentFlex = null;
       flexJson = {};
       originalFlexJson = {};
+      resetHistory();
       document.getElementById('flex-name').value = '';
       renderPreview();
 
@@ -762,6 +842,7 @@ export async function pageInit(pageData) {
       currentFlex = null; // CRITICAL: Reset current flex to indicate we are in creation mode
       flexJson = { type: "carousel", contents: [] };
       originalFlexJson = JSON.parse(JSON.stringify(flexJson)); // Also reset the clean state
+      resetHistory();
       renderPreview(); // This will clear the preview
 
       // 3. Close the current modal
@@ -782,6 +863,7 @@ export async function pageInit(pageData) {
   flexJson = { type: "carousel", contents: [] };
   originalFlexJson = JSON.parse(JSON.stringify(flexJson));
   selectedPath = null;
+  resetHistory();
   document.getElementById('flex-name').value = '';
   renderPreview();
   renderPanel();
