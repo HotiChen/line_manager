@@ -377,7 +377,7 @@ export function planRichMenuWriteBack({ menuNodeId, buttons = [], nodes = [], ed
 
   (Array.isArray(buttons) ? buttons : []).forEach((btn, i) => {
     const original = btn && btn.action ? btn.action : null;
-    const out = (Array.isArray(edges) ? edges : []).filter(e => e && e.source === menuNodeId && e.sourceHandle === `button_${i}`);
+    const out = (Array.isArray(edges) ? edges : []).filter(e => e && e.source === menuNodeId && (e.sourceHandle === `button_${i}` || e.sourceHandle === `btn_${i}`));
     if (out.length > 1) {
       errors.push({ index: i, message: `按鈕 ${i + 1} 接了 ${out.length} 條線，一個按鈕只能接一條` });
       areas.push({ bounds: btn.bounds, action: original });

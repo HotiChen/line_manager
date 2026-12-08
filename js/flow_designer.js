@@ -2839,7 +2839,9 @@ export class FlowDesigner {
             const connectionPoint = document.createElement('div');
             connectionPoint.className = 'richmenu-connection-point';
             connectionPoint.dataset.nodeId = nodeId;
-            connectionPoint.dataset.output = button.id;
+            // 和「展開所有按鈕」、寫回 Rich Menu 用同一個代號
+            const handleId = `button_${index}`;
+            connectionPoint.dataset.output = handleId;
             connectionPoint.style.cssText = `
             position: absolute;
             left: ${outputX}px;
@@ -2853,7 +2855,7 @@ export class FlowDesigner {
             connectionPoint.title = `連接: ${button.label}`;
             connectionPoint.addEventListener('mousedown', (e) => {
                 e.stopPropagation();
-                this.startConnectionDrag(nodeId, 'output', e, button.id);
+                this.startConnectionDrag(nodeId, 'output', e, handleId);
             });
 
             container.appendChild(connectionPoint);

@@ -255,6 +255,26 @@ describe('helper/flow_bridge.js — 寫回 Rich Menu（planRichMenuWriteBack）'
         ],
     });
 
+    it('從選單圖上的紅點手拉的線（舊存檔是 btn_N）也算數', async () => {
+        const { planRichMenuWriteBack } = await import('../../helper/flow_bridge.js');
+        const { nodes } = base();
+        const edges = [{ source: 'rm', sourceHandle: 'btn_3', target: 'kw' }];
+        const plan = planRichMenuWriteBack({ menuNodeId: 'rm', buttons: btns, nodes, edges });
+        assert.equal(plan.changes.length, 1);
+        assert.equal(plan.changes[0].index, 3);
+        assert.equal(plan.areas[3].action.data, `lm:reply?key=${encodeURIComponent('營業時間')}`);
+    });
+
+    it('選單圖上的紅點拉線時用 button_N（和展開按鈕、寫回同一個代號）', async () => {
+        const { readFileSync } = await import('node:fs');
+        const src = readFileSync(new URL('../../js/flow_designer.js', import.meta.url), 'utf8');
+        const draw = src.slice(src.indexOf('drawRichmenuButtons(nodeId, imageContainerId) {'));
+        const body = draw.slice(0, draw.indexOf('\n    }\n'));
+        assert.match(body, /const handleId = `button_\$\{index\}`;/);
+        assert.match(body, /connectionPoint\.dataset\.output = handleId;/);
+        assert.match(body, /this\.startConnectionDrag\(nodeId, 'output', e, handleId\)/);
+    });
+
     it('沒改接 → 原動作原封不動、沒有變更', async () => {
         const { planRichMenuWriteBack } = await import('../../helper/flow_bridge.js');
         const { nodes, edges } = base();
