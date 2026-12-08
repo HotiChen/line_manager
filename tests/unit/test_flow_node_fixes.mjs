@@ -46,3 +46,18 @@ describe('Flex 節點的按鈕清單', () => {
         assert.match(fd, /renderFlexProperties\(node\) \{[\s\S]{0,300}node\.data\.buttons = this\.extractFlexButtons\(node\.data\.contents\);/);
     });
 });
+
+describe('線從 Rich Menu／Imagemap 圖上那一格出發', () => {
+    it('起點找得到格子的連接點就用它，找不到才退回節點右邊', () => {
+        assert.match(fd, /edgeEndpoints\(sourceNode, targetNode, sourceElement, targetElement, sourceHandle\) \{\s*const dot = this\.outputDotPoint\(sourceNode, sourceElement, sourceHandle\);/);
+        assert.match(fd, /startX: dot \? dot\.x : /);
+        assert.match(fd, /\^\(button\|action\)_\\d\+\$/);
+        assert.match(fd, /querySelector\(`\[data-output="\$\{sourceHandle\}"\]`\)/);
+    });
+    it('三個算線的地方都帶 sourceHandle', () => {
+        assert.equal((fd.match(/edgeEndpoints\(sourceNode, targetNode, sourceElement, targetElement, edge\.sourceHandle\)/g) || []).length, 3);
+    });
+    it('連接點畫好之後重畫連到它的線', () => {
+        assert.equal((fd.match(/this\.updateConnectedEdges\(nodeId\); \/\/ 連接點出現了/g) || []).length, 2);
+    });
+});

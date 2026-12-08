@@ -1934,7 +1934,7 @@ export class FlowDesigner {
         // 舊版會在第一次畫線時自動把「中點」存成絕對座標的 controlPoint；節點一移動，線就被拉向舊位置變形。
         // 改為只保存使用者真的拖過的彎曲（edge.bend：相對於中點的偏移），舊的 controlPoint 一律忽略。
         if (edge.controlPoint) delete edge.controlPoint;
-        const { startX, startY, endX, endY } = this.edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement);
+        const { startX, startY, endX, endY } = this.edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement, edge.sourceHandle);
 
 
         // 根據目標節點類型決定連接線顏色
@@ -2919,6 +2919,7 @@ export class FlowDesigner {
 
             container.appendChild(connectionPoint);
         });
+        this.updateConnectedEdges(nodeId); // 連接點出現了，線改從各格出發
     }
 
     /**
@@ -3063,6 +3064,7 @@ export class FlowDesigner {
 
             container.appendChild(connectionPoint);
         });
+        this.updateConnectedEdges(nodeId); // 連接點出現了，線改從各區域出發
     }
 
     /**
@@ -3219,17 +3221,36 @@ export class FlowDesigner {
             return null;
         }
 
-        const { startX, startY, endX, endY } = this.edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement);
+        const { startX, startY, endX, endY } = this.edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement, edge.sourceHandle);
         return this.createCurvePath(startX, startY, endX, endY, this.bendPoint(edge, startX, startY, endX, endY));
     }
 
     /** 連線起點（來源節點右側中央）與終點（目標節點左側中央） */
-    edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement) {
+    edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement, sourceHandle) {
+        const dot = this.outputDotPoint(sourceNode, sourceElement, sourceHandle);
         return {
-            startX: (sourceNode.position?.x ?? 0) + sourceElement.offsetWidth,
-            startY: (sourceNode.position?.y ?? 0) + sourceElement.offsetHeight / 2,
+            startX: dot ? dot.x : (sourceNode.position?.x ?? 0) + sourceElement.offsetWidth,
+            startY: dot ? dot.y : (sourceNode.position?.y ?? 0) + sourceElement.offsetHeight / 2,
             endX: targetNode.position?.x ?? 0,
             endY: (targetNode.position?.y ?? 0) + targetElement.offsetHeight / 2,
+        };
+    }
+
+    /**
+     * Rich Menu／Imagemap 節點：線從圖上那一格的連接點出去（Tim 2026-12-09），不是從節點右邊。
+     * 找得到點（圖載入完才有）就回畫布座標，找不到回 null，呼叫端退回節點右邊中間。
+     */
+    outputDotPoint(sourceNode, sourceElement, sourceHandle) {
+        if (!sourceHandle || !/^(button|action)_\d+$/.test(sourceHandle)) return null;
+        const dot = sourceElement.querySelector(`[data-output="${sourceHandle}"]`);
+        if (!dot) return null;
+        const d = dot.getBoundingClientRect();
+        const n = sourceElement.getBoundingClientRect();
+        if (!d.width || !n.width) return null;
+        const k = (this.canvasZoom || 1) * (sourceNode.scale || 1);
+        return {
+            x: (sourceNode.position?.x ?? 0) + (d.left + d.width / 2 - n.left) / k,
+            y: (sourceNode.position?.y ?? 0) + (d.top + d.height / 2 - n.top) / k,
         };
     }
 
@@ -3239,7 +3260,7 @@ export class FlowDesigner {
         const sourceElement = document.getElementById(edge.source);
         const targetElement = document.getElementById(edge.target);
         if (!sourceNode || !targetNode || !sourceElement || !targetElement) return null;
-        return this.edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement);
+        return this.edgeEndpoints(sourceNode, targetNode, sourceElement, targetElement, edge.sourceHandle);
     }
 
     /** 使用者拖過的彎曲點（中點＋偏移）；沒拖過回 null → 用預設的平滑曲線 */
