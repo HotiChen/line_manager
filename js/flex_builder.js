@@ -184,6 +184,9 @@ import { showConfirm } from '../helper/modal.helper.js';
 import { toast, withButtonLoading } from "../helper/toast.js";
 import { setInnerHTML } from "../helper/security.js";
 import { createNameCardComponent } from "../js/flexcards.js";
+import { renderFlexEditable, markSelected } from "./flex_editor_render.js";
+import { renderPropertyPanel } from "./flex_editor_panel.js";
+import { getAt, parsePath, bubbleOf } from "../helper/flex_path.js";
 import { apiBase, debug, getUserId, setUserId } from "../helper/state.js";
 import { api } from "../helper/api.client.js";
 import {
@@ -204,15 +207,10 @@ import { systemTemplates } from "./shared/flex_templates.js";
 import {
   EMPTY_CATALOG,
   loadProductCatalog,
-  surfaceAllowsProduct,
-  findProductItem,
-  createProductActionPicker,
 } from "../helper/product_action.js";
 
 // 已連結產品的選單能力目錄（LM-4M）。載不到就是空的，「產品功能」選項會被藏起來。
 let productCatalog = withBuiltinActions(EMPTY_CATALOG); // 聯絡攝影師（LM 內建）在載入前就能選
-// 目前在動作面板上選到的產品動作（存檔時用）
-let pickedProductAction = null;
 
 // 顯示通知
 function showNotification(message, type = "info") {
@@ -223,165 +221,63 @@ function showNotification(message, type = "info") {
   }
 }
 
-function renderPreview(swiper) {
-  // 🛡️ Swiper 安全檢查（保險檢查）
-  if (!swiper || typeof swiper.appendSlide !== "function") {
-    console.warn("⚠️ Swiper 尚未初始化完成，稍後重試 renderPreview()");
-    setTimeout(() => renderPreview(window.mainSwiper), 300);
-    return;
+/**
+ * 畫預覽（Tim 2026-12-08）：每個元件帶 data-flex-path，點了在右邊屬性面板編輯。
+ * 參數只是為了相容舊的呼叫（renderPreview()），不再用 swiper。
+ */
+function renderPreview() {
+  const host = document.getElementById('fe-preview');
+  if (!host) return;
+  // 整份換掉（載入別的 Flex、匯入 JSON）或結構變了（刪 bubble）：面板手上的元件已經不是這個路徑的了
+  if (panelRoot !== flexJson || (selectedPath && getAt(flexJson, selectedPath) !== panelNode)) {
+    if (panelRoot !== flexJson || !isComponentAt(flexJson, selectedPath)) selectedPath = null;
+    renderPanel();
   }
-  if (typeof Swiper === "undefined") {
-    console.error("❌ Swiper 尚未定義，請確認是否已正確載入 Swiper 套件");
-    return;
+  host.replaceChildren(renderFlexEditable(flexJson, { selectedPath }));
+  updateBubbleCount();
+  checkUnsavedChanges();
+}
+
+function isComponentAt(root, path) {
+  const n = getAt(root, path);
+  return Boolean(n && typeof n === 'object' && typeof n.type === 'string');
+}
+
+/** 目前選到的元件在第幾張 bubble（沒選或單一 bubble 回 0） */
+function activeBubbleIndex() {
+  if (flexJson && flexJson.type === 'carousel' && selectedPath) {
+    const b = bubbleOf(flexJson, selectedPath);
+    if (b.index >= 0) return b.index;
   }
+  return 0;
+}
 
-  // 原有程式碼繼續...
+function selectPath(path) {
+  selectedPath = path && isComponentAt(flexJson, path) ? path : null;
+  const host = document.getElementById('fe-preview');
+  const canvas = host && host.querySelector('.fe-canvas');
+  if (canvas) markSelected(canvas, selectedPath);
+  renderPanel();
+}
 
-  if (swiper && Array.isArray(swiper.slides)) {
-  } else {
-    console.warn("⚠️ mainSwiper.slides 尚未準備好");
-  }
-  if (flexJson.type === "carousel") {
-    const swiperContainer = document.querySelector(".swiper-container");
-    const swiperWrapper = swiperContainer?.querySelector(".swiper-wrapper");
-    if (!swiperContainer || !swiperWrapper) return;
+let panelRoot = null; // 面板目前畫的是哪一份 flexJson、哪一個元件
+let panelNode = null;
 
-    const slides = [];
-    if (!Array.isArray(flexJson.contents)) {
-      console.warn("⚠️ flexJson.contents 不是 array，無法 render carousel");
-      return;
-    }
-
-    flexJson.contents.filter(Boolean).forEach((bubble, index) => {
-      const vDiv = document.createElement("div");
-      vDiv.className = "swiper-slide";
-      vDiv.style.backgroundColor = "white";
-      vDiv.id = `bubble - ${index} `;
-      // ✅ 固定寬度與 CSS max-width 一致
-      vDiv.style.width = "380px";
-
-      try {
-        const component = createNameCardComponent(bubble, false, true, swiper);
-
-        if (component instanceof HTMLElement) {
-          vDiv.appendChild(component);
-          slides.push(vDiv);
-        } else {
-          console.warn("❌ 未產出有效 DOM 元素，跳過此 bubble");
-        }
-
-        console.groupEnd();
-      } catch (err) {
-        console.group(`🧩 Bubble ${index} Debug`);
-        console.error("❌ Bubble render 發生錯誤：", err);
-        console.error("🛠 Bubble JSON 結構：", JSON.stringify(bubble, null, 2));
-        console.groupEnd();
-      }
-    });
-
-    if (swiper && typeof swiper.destroy === "function") {
-      swiper.destroy(true, true);
-      swiper = null;
-    }
-
-    swiper = new Swiper(".swiper-container", {
-      effect: "coverflow",
-      grabCursor: true,
-      initialSlide: 0, // ✅ 從第一張開始
-      centeredSlides: true,
-      slidesPerView: "auto",
-      spaceBetween: 20, // ✅ 設定 slide 之間的間距
-      coverflowEffect: {
-        rotate: 30,
-        stretch: 0,
-        depth: 100,
-        modifier: 1,
-        slideShadows: true,
-      },
-      pagination: {
-        el: ".swiper-pagination",
-      },
-    });
-    window.mainSwiper = swiper;
-
-    if (
-      swiper &&
-      typeof swiper.removeAllSlides === "function" &&
-      Array.isArray(swiper.slides) &&
-      swiper.slides.length > 0
-    ) {
-      swiper.removeAllSlides();
-    }
-    const validSlides = slides.filter(s => s instanceof HTMLElement && s.querySelector("*"));
-    if (validSlides.length === 0) {
-      console.warn("⚠️ 沒有有效的 slide 可供渲染，取消 appendSlide");
-      return;
-    }
-    requestAnimationFrame(() => {
-      validSlides.forEach((slide, i) => {
-        try {
-          swiper.appendSlide(slide);
-        } catch (err) {
-          console.warn(`⚠️ appendSlide 第 ${i} 個 slide 失敗：`, err);
-        }
-      });
-      swiper.update();
-    });
-    printAllActions();
-    return;
-  }
-  try {
-    const result = createNameCardComponent(flexJson, false, true, null);
-    result.style.maxWidth = "360px";
-    result.style.minWidth = "320px";
-    result.style.width = "100%";
-    result.style.boxShadow = "0 4px 12px rgba(0, 0, 0, 0.35)";
-    result.style.borderRadius = "12px";
-
-    const swiperContainerEl = document.querySelector(".swiper-container");
-    if (!swiperContainerEl) throw new Error("找不到 .swiper-container");
-    if (window.mainSwiper && typeof window.mainSwiper.removeAllSlides === "function") {
-      window.mainSwiper.removeAllSlides();
-    } else {
-      window.mainSwiper = new Swiper(".swiper-container", {
-        initialSlide: 0,
-        effect: "coverflow",
-        grabCursor: true,
-        centeredSlides: true,
-        slidesPerView: "auto",
-        spaceBetween: 20, // ✅ 設定 slide 之間的間距
-        coverflowEffect: {
-          rotate: 30,
-          stretch: 0,
-          depth: 100,
-          modifier: 1,
-          slideShadows: true,
-        },
-        pagination: {
-          el: ".swiper-pagination",
-        },
-      });
-    }
-
-    const slide = document.createElement("div");
-    slide.className = "swiper-slide";
-    slide.style.width = "380px"; // ✅ 統一寬度
-    slide.appendChild(result);
-    window.mainSwiper.appendSlide(slide);
-    printAllActions();
-
-    const blocks = result.querySelectorAll(".flex-element");
-    blocks.forEach(el => {
-      const flexType = el.getAttribute("data-flex-type");
-      if (!flexType) return;
-
-      el.addEventListener("mouseenter", () => el.classList.add("hovering"));
-
-      el.addEventListener("mouseleave", () => el.classList.remove("hovering"));
-    });
-  } catch (err) {
-    console.error("❌ 預覽失敗", err);
-  }
+function renderPanel() {
+  const panel = document.getElementById('fe-panel');
+  if (!panel) return;
+  panelRoot = flexJson;
+  panelNode = selectedPath ? getAt(flexJson, selectedPath) : null;
+  renderPropertyPanel(panel, {
+    root: flexJson,
+    path: selectedPath,
+    productCatalog,
+    commit: () => renderPreview(),
+    select: (path) => selectPath(path),
+    loadTags: () => getTagList(getUserId()),
+    uploadImage,
+    notify: showNotification,
+  });
 }
 
 // 顯示目前 Bubble 數量
@@ -390,69 +286,6 @@ function updateBubbleCount() {
   let bubbleCountEl = document.getElementById("bubble-count");
   if (!bubbleCountEl) return;
   bubbleCountEl.textContent = `${bubbleCount} `;
-}
-
-// 在 renderPreview 之後呼叫 updateBubbleCount 和 checkUnsavedChanges
-const _oldRenderPreview = renderPreview;
-renderPreview = function (swiper) {
-  _oldRenderPreview(swiper);
-  updateBubbleCount();
-  checkUnsavedChanges();
-};
-
-// 綁定所有動作連結，並列印
-function bindAllActions(root) {
-  try {
-    const scope = root || document;
-    const links = scope.querySelectorAll("a[data-action-type]");
-    links.forEach(a => {
-      a.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const type = a.getAttribute("data-action-type");
-        const label = a.getAttribute("data-action-label") || "";
-        const uri = a.getAttribute("data-action-uri") || "";
-        const text = a.getAttribute("data-action-text") || "";
-        const data = a.getAttribute("data-action-data") || "";
-
-        switch (type) {
-          case "uri":
-            if (uri) window.open(uri, "_blank");
-            break;
-          case "message":
-            if (text) toast.info(text);
-            break;
-          case "postback":
-            if (data) toast.info(data);
-            break;
-          default:
-        }
-
-        printAllActions();
-      }, { once: false });
-    });
-  } catch (e) {
-    console.warn("bindAllActions failed", e);
-  }
-}
-
-function printAllActions() {
-  try {
-    const links = document.querySelectorAll(".swiper-container a[data-action-type]");
-    const actions = [];
-    links.forEach(a => {
-      actions.push({
-        type: a.getAttribute("data-action-type"),
-        label: a.getAttribute("data-action-label") || "",
-        uri: a.getAttribute("data-action-uri") || "",
-        text: a.getAttribute("data-action-text") || "",
-        data: a.getAttribute("data-action-data") || ""
-      });
-    });
-    console.table(actions);
-  } catch (e) {
-    console.warn("printAllActions failed", e);
-  }
 }
 
 
@@ -525,56 +358,44 @@ let flexJson = {}; // The JSON for the active flex message being edited in the p
 let originalFlexJson = {}; // A clean copy of the JSON to check for unsaved changes
 let userId = null; // Will be set in pageInit via state.js
 
-let currentEditingElement = null;
-let currentEditingBubbleIndex = 0;
-let currentEditingNodeType = null;
-let currentEditingNodeIndex = 0;
-let currentComponentTags = []; // 用於暫存當前編輯元件的標籤
+let selectedPath = null; // 右側面板正在編輯的元件（JSON 路徑，見 helper/flex_path.js）
 
 export async function pageInit(pageData) {
   // 防止重複執行事件綁定
-  if (window._flexEventListenersSetup) {
+  const bindMark = document.getElementById('fe-preview');
+  if (!bindMark || bindMark.dataset.bound === '1') {
     // 仍然需要載入資料和更新 UI
     setUserId(pageData.userId);
     const userId = getUserId();
     loadAndRenderInitialList(userId);
     return;
   }
-  window._flexEventListenersSetup = true;
+  bindMark.dataset.bound = '1';
 
   setUserId(pageData.userId);
   const userId = getUserId();
-  window.openFlexElementModal = openEditModal;
 
   // 已連結產品的選單能力目錄（失敗不影響頁面，只是沒有「產品功能」可選）
   loadProductCatalog().then((catalog) => { productCatalog = catalog; });
   // ... (existing pageInit code)
 
-  // 綁定多重標籤新增按鈕
-  const addTagBtn = document.getElementById('add-tag-to-component-btn');
-  if (addTagBtn) {
-    addTagBtn.addEventListener('click', () => {
-      const select = document.getElementById('modal-tag-select');
-      const tagToAdd = select.value;
-      if (tagToAdd && !currentComponentTags.includes(tagToAdd)) {
-        currentComponentTags.push(tagToAdd);
-        renderTagPills(document.getElementById('tag-pills-container'), currentComponentTags);
-      }
-      select.value = ''; // Reset dropdown
-    });
-  }
-
-  // 綁定多重標籤移除事件 (事件委派)
-  const pillsContainer = document.getElementById('tag-pills-container');
-  if (pillsContainer) {
-    pillsContainer.addEventListener('click', (e) => {
-      if (e.target && e.target.matches('.btn-close')) {
-        const tagToRemove = e.target.getAttribute('data-tag-name');
-        currentComponentTags = currentComponentTags.filter(t => t !== tagToRemove);
-        renderTagPills(pillsContainer, currentComponentTags);
-      }
-    });
-  }
+  // 預覽：點元件就選它（a 連結不跳走）；滑過去標出是哪一個
+  bindMark.addEventListener('click', (e) => {
+    const hit = e.target.closest('[data-flex-path]');
+    if (e.target.closest('a')) e.preventDefault();
+    if (!hit || !bindMark.contains(hit)) return;
+    e.preventDefault();
+    selectPath(parsePath(hit.dataset.flexPath));
+  });
+  bindMark.addEventListener('mouseover', (e) => {
+    bindMark.querySelectorAll('.fe-hover').forEach(x => x.classList.remove('fe-hover'));
+    const hit = e.target.closest('[data-flex-path]');
+    if (hit && bindMark.contains(hit)) hit.classList.add('fe-hover');
+  });
+  bindMark.addEventListener('mouseleave', () => {
+    bindMark.querySelectorAll('.fe-hover').forEach(x => x.classList.remove('fe-hover'));
+  });
+  renderPanel();
 
   // Load the initial list from the backend, passing the userId
   loadAndRenderInitialList(userId);
@@ -614,7 +435,7 @@ export async function pageInit(pageData) {
       originalFlexJson = JSON.parse(JSON.stringify(item.contents));
       document.getElementById('flex-name').value = item.title || item.name || '';
 
-      renderPreview(window.mainSwiper);
+      renderPreview();
       renderSavedFlexList(); // Re-render the list to apply highlight
       updateButtonStates();
       showNotification(`已載入 ${item.title || item.name} `, "success");
@@ -693,7 +514,7 @@ export async function pageInit(pageData) {
       flexJson = {};
       originalFlexJson = {};
       document.getElementById('flex-name').value = '';
-      renderPreview(window.mainSwiper);
+      renderPreview();
 
       showNotification("已在列表中標記為刪除", "info");
       renderSavedFlexList();
@@ -806,7 +627,7 @@ export async function pageInit(pageData) {
         // If the current message is a single bubble, convert it to a carousel first
         if (flexJson.type === "bubble") {
           flexJson = { type: "carousel", contents: [flexJson] };
-          renderPreview(window.mainSwiper);
+          renderPreview();
           updateBubbleCount();
         }
 
@@ -836,7 +657,7 @@ export async function pageInit(pageData) {
       try {
         if (!flexJson) return;
         if (flexJson.type === "carousel" && Array.isArray(flexJson.contents) && flexJson.contents.length > 0) {
-          const activeIndex = (window.mainSwiper && typeof window.mainSwiper.activeIndex === 'number') ? window.mainSwiper.activeIndex : 0;
+          const activeIndex = activeBubbleIndex();
           const src = flexJson.contents[activeIndex] || flexJson.contents[0];
           const clone = JSON.parse(JSON.stringify(src));
           if (flexJson.contents.length >= 12) {
@@ -845,109 +666,23 @@ export async function pageInit(pageData) {
           }
           const targetIndex = activeIndex + 1;
           flexJson.contents.splice(targetIndex, 0, clone);
-          renderPreview(window.mainSwiper);
+          renderPreview();
           updateBubbleCount();
-          // 將焦點移到新複製的那一張
-          if (window.mainSwiper && typeof window.mainSwiper.slideTo === 'function') {
-            window.mainSwiper.slideTo(targetIndex, 0);
-          }
+          // 選到新複製的那一張
+          selectPath(['contents', targetIndex]);
           return;
         } else if (flexJson.type === "bubble") {
           // 單一 bubble -> 轉成 carousel 並複製一份
           const original = JSON.parse(JSON.stringify(flexJson));
           flexJson = { type: "carousel", contents: [original, JSON.parse(JSON.stringify(original))] };
-          renderPreview(window.mainSwiper);
+          renderPreview();
           updateBubbleCount();
-          if (window.mainSwiper && typeof window.mainSwiper.slideTo === 'function') {
-            window.mainSwiper.slideTo(1, 0);
-          }
+          selectPath(['contents', 1]);
           return;
         }
       } catch (err) {
         console.error("❌ 複製 Bubble 失敗:", err);
         showNotification("複製 Bubble 發生錯誤", "error");
-      }
-    });
-  }
-
-  // 沒有可選的產品功能時（Bridge 沒開、不是 owner、沒有已連結產品）就把那個選項藏起來
-  function syncProductOptionVisibility() {
-    const option = document.querySelector('#action-type option[value="product"]');
-    if (option) option.hidden = !surfaceAllowsProduct(productCatalog, 'flex');
-  }
-
-  // Helper function to update UI based on Action Type
-  function updateActionUI(actionType, currentAction = null) {
-    const tagCard = document.getElementById('tag-management-card');
-    const actionProps = document.getElementById('action-properties-container');
-    const uriLabel = document.getElementById('action-uri-label');
-    const uriInput = document.getElementById('action-uri');
-    const productBox = document.getElementById('action-product-container');
-
-    if (!tagCard || !actionProps || !uriLabel || !uriInput) return;
-
-    // 「產品功能」：用選擇器代替 label／URI 兩個欄位，選到的動作存在 pickedProductAction
-    if (productBox) {
-      productBox.classList.toggle('d-none', actionType !== 'product');
-      productBox.replaceChildren();
-    }
-    actionProps.classList.toggle('d-none', actionType === 'product');
-    if (actionType === 'product') {
-      tagCard.classList.remove('opacity-50', 'pe-none');
-      pickedProductAction = null;
-      if (productBox) {
-        productBox.appendChild(createProductActionPicker({
-          catalog: productCatalog,
-          surface: 'flex',
-          action: currentAction,
-          onChange: (resolved) => { pickedProductAction = resolved; },
-        }));
-      }
-      return;
-    }
-
-    const isDisabled = actionType === 'none';
-
-    // Toggle disabled state for containers
-    [tagCard, actionProps].forEach(el => {
-      el.classList.toggle('opacity-50', isDisabled);
-      el.classList.toggle('pe-none', isDisabled);
-    });
-
-    // Disable inputs within the action properties container
-    actionProps.querySelectorAll('input').forEach(input => input.disabled = isDisabled);
-
-    // Update label and placeholder
-    if (isDisabled) {
-      uriLabel.textContent = '---';
-      uriInput.placeholder = '';
-    } else {
-      switch (actionType) {
-        case 'uri':
-          uriLabel.textContent = 'URI';
-          uriInput.placeholder = 'https://example.com';
-          break;
-        case 'message':
-          uriLabel.textContent = 'Message Text';
-          uriInput.placeholder = 'Hello, world!';
-          break;
-        case 'postback':
-          uriLabel.textContent = 'Postback Data';
-          uriInput.placeholder = 'action=buy&itemid=123';
-          break;
-      }
-    }
-  }
-
-  // 綁定 Action Type 下拉選單的變更事件
-  const actionTypeSelect = document.getElementById('action-type');
-  if (actionTypeSelect) {
-    actionTypeSelect.addEventListener('change', (e) => {
-      const selectedType = e.target.value;
-      updateActionUI(selectedType);
-      // Clear the input when type changes, unless it's 'none'
-      if (selectedType !== 'none') {
-        document.getElementById('action-uri').value = '';
       }
     });
   }
@@ -980,7 +715,7 @@ export async function pageInit(pageData) {
       flexJson = defaultEmptyBubble;
 
       // 重新 render
-      renderPreview(window.mainSwiper);
+      renderPreview();
 
       // 改為觸發現有的 template modal 邏輯，才能載入 slides
       const openTemplateModalBtn = document.getElementById("open-template-modal");
@@ -1027,7 +762,7 @@ export async function pageInit(pageData) {
       currentFlex = null; // CRITICAL: Reset current flex to indicate we are in creation mode
       flexJson = { type: "carousel", contents: [] };
       originalFlexJson = JSON.parse(JSON.stringify(flexJson)); // Also reset the clean state
-      renderPreview(window.mainSwiper); // This will clear the preview
+      renderPreview(); // This will clear the preview
 
       // 3. Close the current modal
       const newFlexModal = bootstrap.Modal.getInstance(document.getElementById('newFlexModal'));
@@ -1042,36 +777,14 @@ export async function pageInit(pageData) {
       }
     });
   }
-  const nameCardContainer = document.getElementById("nameCardContainer");
-  if (nameCardContainer) {
-    setInnerHTML(nameCardContainer, "");
-
-    window.mainSwiper = new Swiper(".swiper-container", {
-      initialSlide: 0,
-      effect: 'coverflow',
-      grabCursor: true,
-      centeredSlides: true,
-      slidesPerView: 'auto',
-      spaceBetween: 20, // ✅ 設定 slide 之間的間距
-      coverflowEffect: {
-        depth: 100,
-        rotate: 20,
-        stretch: 1,
-        modifier: 1,
-        slideShadows: true
-      },
-      pagination: {
-        el: '.swiper-pagination',
-      },
-    });
-
-    // Initialize with a clean, empty state
-    currentFlex = null;
-    flexJson = { type: "carousel", contents: [] };
-    originalFlexJson = JSON.parse(JSON.stringify(flexJson));
-    document.getElementById('flex-name').value = '';
-    renderPreview(window.mainSwiper);
-  }
+  // Initialize with a clean, empty state
+  currentFlex = null;
+  flexJson = { type: "carousel", contents: [] };
+  originalFlexJson = JSON.parse(JSON.stringify(flexJson));
+  selectedPath = null;
+  document.getElementById('flex-name').value = '';
+  renderPreview();
+  renderPanel();
 
   const addCarouselBubbleBtn = document.getElementById("add-carousel-bubble");
   if (addCarouselBubbleBtn) {
@@ -1095,33 +808,12 @@ export async function pageInit(pageData) {
         } else {
           flexJson.contents.push(bubble);
         }
-        renderPreview(window.mainSwiper);
+        renderPreview();
         updateBubbleCount();
       } catch (err) {
         showNotification("❌ 加入 bubble 失敗：" + err.message, "error");
         console.error(err);
       }
-    });
-  }
-
-  // Removed hover blue border style block
-  const cancelModalBtn = document.getElementById("cancel-modal");
-  if (cancelModalBtn) {
-    cancelModalBtn.addEventListener("click", () => {
-      const modal = bootstrap.Modal.getInstance(document.getElementById("editModal"));
-      if (modal) {
-        modal.hide();
-        // 清理 backdrop
-        setTimeout(() => {
-          document.querySelectorAll('.modal-backdrop').forEach(el => el.remove());
-          document.body.classList.remove('modal-open');
-          document.body.style.removeProperty('overflow');
-          document.body.style.removeProperty('padding-right');
-        }, 300);
-      }
-      document.querySelector(".modal-backdrop")?.remove();
-      document.body.classList.remove("modal-open");
-      document.body.style = "";
     });
   }
 
@@ -1134,188 +826,6 @@ export async function pageInit(pageData) {
     });
   }
 
-
-  const modalEl = document.getElementById("editModal");
-  modalEl?.addEventListener("hidden.bs.modal", () => {
-    document.querySelector(".modal-backdrop")?.remove();
-    document.body.classList.remove("modal-open");
-    document.body.style = "";
-    document.body.focus(); // Move focus away from the closed modal
-  });
-
-  // 編輯 Modal：儲存變更
-  const saveModalBtn = document.getElementById("save-modal");
-  if (saveModalBtn) {
-    saveModalBtn.addEventListener("click", () => {
-      try {
-        if (!currentEditingElement) return;
-
-        const type = currentEditingNodeType; // Use the more reliable stored type
-
-        const getActiveBubble = () => {
-          if (!flexJson) return null;
-          if (flexJson.type === 'carousel' && Array.isArray(flexJson.contents)) {
-            return flexJson.contents[currentEditingBubbleIndex] || null;
-          }
-          return flexJson;
-        };
-
-        const bubble = getActiveBubble();
-        if (!bubble) {
-          console.error("Could not find active bubble to save into.");
-          showNotification("儲存失敗：找不到目標 Bubble。", "error");
-          return;
-        }
-
-        // --- NEW UNIFIED LOGIC ---
-        const collected = [];
-        const collect = (node) => {
-          if (!node || typeof node !== 'object') return;
-          if (node.type === type) collected.push(node);
-
-          // Recurse through all possible child locations
-          const keysToRecurse = ['header', 'hero', 'body', 'footer', 'contents'];
-          for (const key of keysToRecurse) {
-            const value = node[key];
-            if (Array.isArray(value)) {
-              value.forEach(collect);
-            } else if (value && typeof value === 'object') {
-              collect(value);
-            }
-          }
-        };
-        collect(bubble);
-
-        const target = collected[currentEditingNodeIndex];
-        if (!target) {
-          console.error(`Could not find target element of type '${type}' at index ${currentEditingNodeIndex} `);
-          showNotification("儲存失敗：找不到目標元件。", "error");
-          return;
-        }
-
-        // 儲存多重標籤
-        if (currentComponentTags && currentComponentTags.length > 0) {
-          target.tags = [...currentComponentTags]; // 使用 tags (複數) 並儲存副本
-        } else {
-          delete target.tags;
-        }
-
-        // --- END NEW UNIFIED LOGIC ---
-
-        // 儲存標籤
-        if (currentComponentTags && currentComponentTags.length > 0) {
-          target.tags = [...currentComponentTags];
-        } else {
-          delete target.tags;
-        }
-
-        // 儲存元件特有屬性
-        if (type === 'text') {
-          target.text = document.getElementById('modal-text').value;
-          const color = document.getElementById('modal-color').value;
-          if (color && color !== '#000000') {
-            target.color = color;
-          } else {
-            delete target.color;
-          }
-        } else if (type === 'image') {
-          target.url = document.getElementById('image-url').value;
-        } else if (type === 'button') {
-          if (!target.action) target.action = {};
-          target.action.label = document.getElementById('modal-button-label').value;
-          target.color = document.getElementById('modal-button-text-color').value;
-        }
-
-        // 儲存動作屬性 (如果適用)
-        const hasAction = type === 'text' || type === 'image' || type === 'button';
-        if (hasAction) {
-          const actionType = document.getElementById('action-type').value;
-
-          if (actionType === 'none') {
-            delete target.action;
-          } else if (actionType === 'product') {
-            // 存的是選擇器算出來的一般 action（postback／uri），不是自訂型別
-            // 按鈕的文字也用選擇器裡那個標籤，不再吃上面 button-panel 的輸入框
-            if (pickedProductAction) {
-              target.action = { ...pickedProductAction };
-            } else {
-              delete target.action;
-            }
-          } else {
-            const label = document.getElementById('action-label').value;
-            const uri = document.getElementById('action-uri').value;
-
-            target.action = target.action || {};
-            target.action.type = actionType;
-
-            // For buttons, the label is set in the button-panel section.
-            // For other types, it's set here from the generic action-label.
-            if (type !== 'button') {
-              target.action.label = label;
-            }
-
-            delete target.action.uri;
-            delete target.action.text;
-            delete target.action.data;
-
-            if (actionType === 'uri') {
-              target.action.uri = uri;
-            } else if (actionType === 'message') {
-              target.action.text = uri || label;
-            } else if (actionType === 'postback') {
-              target.action.data = uri || label;
-            }
-          }
-        }
-
-        renderPreview(window.mainSwiper);
-        const modal = bootstrap.Modal.getInstance(document.getElementById("editModal"));
-        modal?.hide();
-        showNotification("✅ 變更已儲存", "success");
-
-      } catch (e) {
-        console.error(e);
-        showNotification("儲存變更時發生錯誤", "error");
-      }
-    });
-  }
-
-  // 綁定圖片上傳按鈕
-  const uploadImageBtn = document.getElementById('upload-image-btn');
-  if (uploadImageBtn) {
-    uploadImageBtn.addEventListener('click', async () => {
-      const input = document.getElementById('image-upload-input');
-      const file = input.files[0];
-      if (!file) {
-        showNotification('請先選擇一個圖片檔案', 'warning');
-        return;
-      }
-
-      await withButtonLoading(uploadImageBtn, async () => {
-        try {
-          const base64 = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = (e) => resolve(e.target.result);
-            reader.onerror = (e) => reject(new Error('讀取檔案失敗'));
-            reader.readAsDataURL(file);
-          });
-
-          const newUrl = await uploadImage(base64, file.name);
-
-          // 將返回的 URL 填入輸入框
-          const imageUrlInput = document.getElementById('image-url');
-          if (imageUrlInput) {
-            imageUrlInput.value = newUrl;
-          }
-          showNotification('✅ 圖片上傳成功！', 'success');
-
-        } catch (err) {
-          console.error('Upload failed:', err);
-          showNotification(`❌ 上傳失敗: ${err.message} `, 'error');
-        }
-      }, '上傳中...');
-    });
-  }
 
   // 綁定清除快取按鈕
   const clearCacheBtn = document.getElementById('clear-cache-btn');
@@ -1342,7 +852,7 @@ export async function pageInit(pageData) {
       const target = flexJson.body?.contents;
       if (Array.isArray(target)) {
         target.push(button);
-        renderPreview(window.mainSwiper);
+        renderPreview();
       } else {
         toast.error("❌ 無法加入按鈕，找不到可用的 body");
       }
@@ -1401,7 +911,7 @@ export async function pageInit(pageData) {
         flexJson.contents.push(selectedTemplate);
 
         // Re-render the main preview
-        renderPreview(window.mainSwiper);
+        renderPreview();
 
         // Close the modal
         const templateModal = bootstrap.Modal.getInstance(document.getElementById("templateModal"));
@@ -1517,135 +1027,6 @@ export async function pageInit(pageData) {
       if (newFlexBtn) newFlexBtn.focus();
     });
   }
-  function renderTagPills(container, tags) {
-    if (!container) return;
-    setInnerHTML(container, '');
-    tags.forEach(tag => {
-      const pill = document.createElement('span');
-      pill.className = 'badge rounded-pill bg-primary d-flex align-items-center';
-      pill.style.paddingRight = '0.5rem';
-      setInnerHTML(pill, `
-      ${tag}
-      <button type="button" class="btn-close btn-close-white ms-2" data-tag-name="${tag}" aria-label="Remove"></button>
-    `);
-      container.appendChild(pill);
-    });
-  }
-
-  async function populateTagSelect(selectElement) {
-    if (!selectElement) return;
-
-    const tags = await getTagList(getUserId());
-    setInnerHTML(selectElement, '<option value="">-- 請選擇要加入的標籤 --</option>');
-
-    tags.forEach(tag => {
-      const option = document.createElement('option');
-      option.value = tag.name;
-      option.textContent = tag.name;
-      selectElement.appendChild(option);
-    });
-  }
-
-  async function openEditModal(clicked) {
-    if (!clicked) {
-      console.error("openEditModal was called with a null or undefined element.");
-      return;
-    }
-    const flexType = clicked.getAttribute("data-flex-type");
-
-    if (document.querySelector('.modal-backdrop')) return;
-
-
-    currentEditingElement = clicked;
-    if (window.mainSwiper && typeof window.mainSwiper.activeIndex === 'number') {
-      currentEditingBubbleIndex = window.mainSwiper.activeIndex;
-    } else {
-      currentEditingBubbleIndex = 0;
-    }
-
-    currentEditingNodeType = flexType;
-    const bubbleSlide = clicked.closest('.swiper-slide');
-    if (bubbleSlide && currentEditingNodeType) {
-      const sameTypeNodes = Array.from(bubbleSlide.querySelectorAll(`.flex-element[data-flex-type="${currentEditingNodeType}"]`));
-      currentEditingNodeIndex = Math.max(0, sameTypeNodes.indexOf(clicked));
-    } else {
-      currentEditingNodeIndex = 0;
-    }
-
-    const bubble = (flexJson.type === 'carousel') ? flexJson.contents[currentEditingBubbleIndex] : flexJson;
-    const collected = [];
-    const collect = (node) => {
-      if (!node || typeof node !== 'object') return;
-      if (node.type === flexType) collected.push(node);
-      const keysToRecurse = ['header', 'hero', 'body', 'footer', 'contents'];
-      for (const key of keysToRecurse) {
-        const value = node[key];
-        if (Array.isArray(value)) value.forEach(collect);
-        else if (value && typeof value === 'object') collect(value);
-      }
-    };
-    collect(bubble);
-    const target = collected[currentEditingNodeIndex];
-
-    // 填充 UI
-    await populateTagSelect(document.getElementById('modal-tag-select'));
-    currentComponentTags = target?.tags || [];
-    renderTagPills(document.getElementById('tag-pills-container'), currentComponentTags);
-
-    document.getElementById("modal-text").value = "";
-    document.getElementById("modal-color").value = "#000000";
-    document.getElementById("image-url").value = "";
-    document.getElementById("action-label").value = "";
-    document.getElementById("action-uri").value = "";
-
-    // 隱藏所有面板
-    document.getElementById("text-panel")?.classList.add("d-none");
-    document.getElementById("image-panel")?.classList.add("d-none");
-    document.getElementById("button-panel")?.classList.add("d-none");
-    document.getElementById("action-panel-card")?.classList.add("d-none");
-
-    // 根據元件類型，顯示並填充對應面板
-    if (flexType === "text") {
-      document.getElementById("text-panel")?.classList.remove("d-none");
-      document.getElementById("modal-text").value = target?.text || '';
-      document.getElementById("modal-color").value = target?.color || '#000000';
-    }
-    if (flexType === "image") {
-      document.getElementById("image-panel")?.classList.remove("d-none");
-      document.getElementById('image-url').value = target?.url || '';
-    }
-    if (flexType === "button") {
-      document.getElementById("button-panel")?.classList.remove("d-none");
-      document.getElementById("modal-button-label").value = target?.action?.label || '';
-      document.getElementById("modal-button-text-color").value = target?.action?.color || '#000000';
-    }
-
-    // 處理動作面板 (文字、圖片、按鈕都需要)
-    const hasAction = flexType === 'text' || flexType === 'image' || flexType === 'button';
-    if (hasAction) {
-      document.getElementById("action-panel-card")?.classList.remove("d-none");
-      const action = target?.action || {};
-      // 已經是產品功能的動作，重開時要認回來（存進去的是一般的 postback／uri）
-      const isProduct = Boolean(findProductItem(action, productCatalog, 'flex'));
-      const actionType = isProduct ? 'product' : (action.type || 'none');
-      syncProductOptionVisibility();
-      document.getElementById('action-type').value = actionType;
-      document.getElementById('action-label').value = action.label || (flexType === 'text' ? target?.text : '') || '';
-      const uriInput = document.getElementById('action-uri');
-      uriInput.value = action.uri || action.text || action.data || '';
-
-      // 根據動作類型，設定 UI 初始狀態
-      updateActionUI(actionType, action);
-    }
-
-    const typeDisplay = document.getElementById("modal-type");
-    if (typeDisplay) {
-      typeDisplay.textContent = `元件類型：${flexType}`;
-    }
-
-    const modal = new bootstrap.Modal(document.getElementById("editModal"));
-    modal.show();
-  }
   // --- Old, unused API and helper functions have been removed. ---
 
   // 顯示通知
@@ -1659,7 +1040,7 @@ export async function pageInit(pageData) {
 
       if (flexJson.type === 'carousel' && Array.isArray(flexJson.contents)) {
         const count = flexJson.contents.length;
-        const activeIndex = (window.mainSwiper && typeof window.mainSwiper.activeIndex === 'number') ? window.mainSwiper.activeIndex : 0;
+        const activeIndex = activeBubbleIndex();
 
         if (count <= 0) {
           showNotification("目前沒有可刪除的 Bubble", "error");
@@ -1684,7 +1065,7 @@ export async function pageInit(pageData) {
           flexJson = flexJson.contents[0];
         }
 
-        renderPreview(window.mainSwiper);
+        renderPreview();
         updateBubbleCount();
         showNotification("🗑️ 已刪除該 Bubble", "success");
         return;
@@ -1701,7 +1082,7 @@ export async function pageInit(pageData) {
         type: "bubble",
         body: { type: "box", layout: "vertical", contents: [] }
       };
-      renderPreview(window.mainSwiper);
+      renderPreview();
       updateBubbleCount();
       showNotification("🗑️ 已清空目前 Bubble（重置為空白）", "success");
     } catch (err) {
@@ -1746,7 +1127,7 @@ export async function pageInit(pageData) {
           }
 
           flexJson = newJson;
-          renderPreview(window.mainSwiper);
+          renderPreview();
           jsonIoModal.hide();
           showNotification('✅ Flex 預覽已更新', 'success');
 

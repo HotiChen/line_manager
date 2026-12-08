@@ -1,0 +1,58 @@
+/* Flex 編輯器（pages/flex_builder.html）：預覽可點選 + 右側屬性面板。Tim 2026-12-08 */
+
+.fe-list-card { height: 80vh; }
+@media (max-width: 991.98px) { .fe-list-card { height: 40vh; } }
+
+.fe-preview {
+  background: #8fa9d0; /* 接近 LINE 聊天室底色，看得出 bubble 邊界 */
+  border-radius: 12px;
+  padding: 16px 12px;
+  min-height: 420px;
+  overflow-x: auto;
+}
+.fe-preview .fe-canvas .LySlider { overflow: visible; }
+.fe-preview .fe-canvas .lyInner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: max-content;
+  min-width: 100%;
+}
+.fe-preview .fe-canvas .lyItem {
+  flex: 0 0 auto;
+  max-width: none !important;
+  margin-left: 0 !important;
+  background: #fff;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+/* 每個可選的元件 */
+.fe-preview .fe-node { cursor: pointer; }
+.fe-preview .fe-node.fe-hover { outline: 1px dashed #1d4ed8; outline-offset: -1px; }
+.fe-preview .fe-node.fe-selected { outline: 2px solid #f97316 !important; outline-offset: 1px; box-shadow: 0 0 0 4px rgba(249, 115, 22, .25); }
+.fe-preview .lyItem.fe-selected { outline-offset: 2px; }
+
+.fe-preview .fe-empty { min-height: 36px; }
+.fe-preview .fe-placeholder {
+  border: 1px dashed #94a3b8;
+  border-radius: 6px;
+  color: #64748b;
+  font-size: 12px;
+  padding: 8px;
+  text-align: center;
+  background: rgba(248, 250, 252, .8);
+  flex: 1 1 auto;
+}
+.fe-preview .fe-unknown { color: #b91c1c; font-size: 12px; padding: 4px; }
+
+/* 屬性面板 */
+.fe-panel-card { position: sticky; top: 12px; }
+#fe-panel { max-height: calc(100vh - 140px); overflow-y: auto; }
+.fe-crumbs { line-height: 1.6; word-break: break-all; }
+.fe-section { border-top: 1px solid #e5e7eb; padding-top: 8px; margin-top: 8px; }
+.fe-section:first-of-type { border-top: 0; margin-top: 0; }
+.fe-section-title { font-size: .85rem; font-weight: 600; margin-bottom: 6px; }
+.fe-more > summary { cursor: pointer; color: #475569; margin-bottom: 6px; }
+.fe-swatch { max-width: 44px; padding: 2px; }
+.fe-err:empty { display: none !important; }

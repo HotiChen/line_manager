@@ -177,8 +177,8 @@
 
     <div class="row">
       <!-- 左側：Flex 列表 -->
-      <div class="col-md-3">
-        <div class="card d-flex flex-column" style="height: 80vh;">
+      <div class="col-xl-3 col-lg-3 mb-3">
+        <div class="card d-flex flex-column fe-list-card">
           <div class="card-header d-flex justify-content-between align-items-center flex-shrink-0">
             <h6 class="card-title mb-0"><i class="bi bi-collection"></i> 已儲存的 Flex</h6>
             <div class="btn-group btn-group-sm">
@@ -205,33 +205,31 @@
         </div>
       </div>
 
-      <div class="col-md-9">
-        <div class="d-flex justify-content-between align-items-center mb-3">
-          <div class="d-flex align-items-center gap-2">
-            <label class="form-label fw-bold mb-0">Flex 名稱：</label>
-            <input type="text" id="flex-name" class="form-control" style="width: 300px;" placeholder="請輸入 Flex 名稱">
+      <div class="col-xl-5 col-lg-5 mb-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+          <div class="d-flex align-items-center gap-2 flex-grow-1">
+            <label class="form-label fw-bold mb-0 text-nowrap" for="flex-name">名稱</label>
+            <input type="text" id="flex-name" class="form-control form-control-sm" placeholder="請輸入 Flex 名稱">
             <span id="save-status" class="d-none"></span>
           </div>
-          <div>
-            <span>目前 Bubble 數量：<span id="bubble-count">0</span></span>
-          </div>
+          <small class="text-muted text-nowrap">Bubble：<span id="bubble-count">0</span></small>
         </div>
-        <!-- Swiper -->
-        <div class="swiper-outer-container">
-          <div class="swiper-container flex-preview-wrapper">
-            <div class="swiper-wrapper" id="nameCardContainer">
-            </div>
-            <div class="swiper-pagination"></div>
-          </div>
+        <!-- 預覽：每個元件帶 data-flex-path，點了在右邊編輯（js/flex_editor_render.js） -->
+        <div id="fe-preview" class="fe-preview" aria-label="Flex 預覽，點元件來編輯"></div>
+        <div class="d-flex flex-wrap justify-content-center gap-2 mt-3">
+          <button id="add-bubble-btn" class="btn btn-sm btn-outline-primary">➕ 新增 Bubble</button>
+          <button id="clone-flex-btn" class="btn btn-sm btn-outline-secondary">📄 複製 Bubble</button>
+          <button id="delete-bubble-btn" class="btn btn-sm btn-outline-danger">➖ 刪除 Bubble</button>
+          <button id="update-list-btn" class="btn btn-sm btn-success">💾 儲存修改</button>
+          <button id="json-io-btn" class="btn btn-sm btn-outline-info">🔄 JSON</button>
         </div>
-        <div class="d-flex justify-content-center gap-2 mt-3">
-          <button id="add-bubble-btn" class="btn btn-outline-primary">➕ 新增 Bubble</button>
-          <button id="clone-flex-btn" class="btn btn-outline-secondary">📄 複製 Bubble</button>
-          <button id="delete-bubble-btn" class="btn btn-outline-danger">➖ 刪除 Bubble</button>
-          <button id="update-list-btn" class="btn btn-success">💾 儲存修改</button>
-          <button id="json-io-btn" class="btn btn-outline-info">🔄 JSON</button>
+      </div>
+      <div class="col-xl-4 col-lg-4 mb-3">
+        <!-- 屬性面板（js/flex_editor_panel.js） -->
+        <div class="card fe-panel-card">
+          <div class="card-header py-2"><h6 class="card-title mb-0"><i class="bi bi-sliders"></i> 屬性</h6></div>
+          <div class="card-body p-2" id="fe-panel"></div>
         </div>
-        <!-- Swiper End -->
       </div>
     </div>
   </div>
@@ -259,119 +257,6 @@
     </div>
   </div>
 
-  <!-- 編輯 Modal -->
-  <div class="modal fade" id="editModal" tabindex="-1" aria-labelledby="editModalLabel" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
-      <div class="modal-content">
-        <div class="modal-header">
-          <h5 class="modal-title" id="editModalLabel">編輯元件</h5>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-        </div>
-        <div class="modal-body bg-light">
-
-          <!-- Component Properties -->
-          <div class="card mb-3">
-            <div class="card-body">
-              <h6 class="card-title">元件屬性</h6>
-              <div id="text-panel" class="d-none">
-                <div class="mb-2">
-                  <label class="form-label">文字內容</label>
-                  <input type="text" class="form-control" id="modal-text">
-                </div>
-                <div class="mb-2">
-                  <label class="form-label">文字顏色</label>
-                  <input type="color" class="form-control form-control-color" id="modal-color" />
-                </div>
-              </div>
-              <div id="image-panel" class="d-none">
-                <div class="mb-2">
-                  <label class="form-label">圖片網址</label>
-                  <input type="text" class="form-control" id="image-url" />
-                </div>
-                <div class="mb-2">
-                  <label class="form-label">或上傳圖片</label>
-                  <div class="input-group">
-                    <input type="file" class="form-control" id="image-upload-input" accept="image/png, image/jpeg">
-                    <button class="btn btn-outline-secondary" type="button" id="upload-image-btn">上傳</button>
-                  </div>
-                </div>
-              </div>
-              <div id="button-panel" class="d-none">
-                <div class="mb-2">
-                  <label class="form-label">按鈕文字</label>
-                  <input type="text" class="form-control" id="modal-button-label">
-                </div>
-                <div class="mb-2">
-                  <label class="form-label">文字顏色</label>
-                  <input type="color" class="form-control form-control-color" id="modal-button-text-color" />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Action Properties -->
-          <div id="action-panel-card" class="card d-none">
-            <div class="card-body">
-              <h6 class="card-title">點擊動作</h6>
-              <div id="action-panel">
-                <div class="mb-2">
-                  <label class="form-label">Action Type</label>
-                  <select id="action-type" class="form-select">
-                    <option value="none">無</option>
-                    <option value="uri">uri</option>
-                    <option value="message">message</option>
-                    <option value="postback">postback</option>
-                    <option value="product">🧩 產品功能（已連結產品）</option>
-                  </select>
-                </div>
-                <!-- 產品功能（LM-4M）的快選；選完存進去的是一般的 postback／uri action -->
-                <div id="action-product-container" class="mb-2 d-none"></div>
-                <div id="action-properties-container">
-                  <div class="mb-2">
-                    <label class="form-label">Label</label>
-                    <input type="text" class="form-control" id="action-label" />
-                  </div>
-                  <div class="mb-2">
-                    <label id="action-uri-label" class="form-label">URI</label>
-                    <input type="text" class="form-control" id="action-uri" />
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Tag Management -->
-          <div id="tag-management-card" class="card">
-            <div class="card-body">
-              <h6 class="card-title">元件標籤 (Tags)</h6>
-              <div class="input-group">
-                <select class="form-select" id="modal-tag-select">
-                  <!-- Options will be populated by JavaScript -->
-                </select>
-                <button class="btn btn-outline-primary" type="button" id="add-tag-to-component-btn">加入</button>
-              </div>
-              <div id="tag-pills-container" class="mt-2 d-flex flex-wrap gap-2">
-                <!-- Tag pills will be rendered here -->
-              </div>
-            </div>
-          </div>
-
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
-          <button type="button" class="btn btn-primary" id="save-modal">儲存變更</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <script src="https://cdn.jsdelivr.net/npm/swiper@11/swiper-bundle.min.js"></script>
-  <!-- html2canvas for generating thumbnails -->
-  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
-  <script type="module" src="../js/flex2html.js"></script>
-  <script type="module" src="../js/flex_builder.js"></script>
-
-  <!-- 新增 Flex Message Modal -->
   <div class="modal fade" id="newFlexModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
       <div class="modal-content">
