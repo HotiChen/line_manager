@@ -1,3 +1,4 @@
+import { initKeywordCsvImport } from "./keyword_csv_import.js";
 import { apiBase, getUserId, setUserId } from "../helper/state.js";
 import { api } from "../helper/api.client.js";
 import {
@@ -87,6 +88,8 @@ export async function pageInit(pageData) {
   }
 
   // 綁定「新增關鍵字」按鈕
+  initKeywordCsvImport(() => renderReplyList(userId));
+
   document.getElementById('create-keyword-btn')?.addEventListener('click', () => {
     openKeywordModal(null);
   });

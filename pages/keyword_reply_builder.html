@@ -8,9 +8,14 @@
           <h4 class="mb-1"><i class="bi bi-chat-dots text-primary"></i> 關鍵字自動回覆</h4>
           <p class="text-muted mb-0">設定關鍵字觸發自動回覆訊息</p>
         </div>
-        <button type="button" class="btn btn-primary" id="create-keyword-btn">
-          <i class="bi bi-plus-lg"></i> 新增關鍵字
-        </button>
+        <div class="d-flex gap-2">
+          <button type="button" class="btn btn-outline-primary" id="csv-import-btn" data-bs-toggle="modal" data-bs-target="#csv-import-modal">
+            <i class="bi bi-filetype-csv"></i> CSV 匯入
+          </button>
+          <button type="button" class="btn btn-primary" id="create-keyword-btn">
+            <i class="bi bi-plus-lg"></i> 新增關鍵字
+          </button>
+        </div>
       </div>
 
       <!-- 關鍵字列表 -->
@@ -60,6 +65,35 @@
 </div>
 
 <!-- 新增/編輯關鍵字 Modal -->
+<!-- CSV 匯入關鍵字（js/keyword_csv_import.js） -->
+<div class="modal fade" id="csv-import-modal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">CSV 匯入關鍵字</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-muted mb-2">
+          一列一則：<code>關鍵字,回覆文字,標籤</code>（標籤可不填，多個用 ; 分隔）。第一列可以是標題列。
+          同一個關鍵字寫多列＝多則回覆（最多 5 則）。內容有逗號或換行時用雙引號包起來。
+          只新增、不覆蓋：已經有的關鍵字會跳過。Excel／Google 試算表可以直接「另存成 CSV」或複製貼上。
+        </p>
+        <pre class="small bg-light p-2 mb-2">關鍵字,回覆文字,標籤
+價格,"方案 A 3000 元，方案 B 5000 元",詢價
+價格,詳細請看官網,
+地址,台北市信義區…,</pre>
+        <input type="file" id="csv-import-file" accept=".csv,text/csv" class="form-control form-control-sm mb-2">
+        <textarea id="csv-import-text" class="form-control" rows="8" placeholder="或直接貼上 CSV 內容"></textarea>
+        <div id="csv-import-preview" class="small mt-2"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" id="csv-import-submit" disabled>匯入</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="modal fade" id="keyword-modal" tabindex="-1">
   <div class="modal-dialog modal-lg">
     <div class="modal-content">

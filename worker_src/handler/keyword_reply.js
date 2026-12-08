@@ -54,6 +54,68 @@ export async function handleSaveKeywordReply(request, env, userId) {
   });
 }
 
+/**
+ * POST /keyword/import  { items: [{ keyword, replies: [{type:'text', text}], addTags? }] }
+ *
+ * CSV 匯入（helper/keyword_csv.js 在前端整理好）。一律新增、不覆蓋：已有的關鍵字跳過。
+ * 只收文字回覆；任何一筆不合格就整批拒絕，一筆都不寫（避免匯一半）。
+ */
+const IMPORT_MAX_ITEMS = 500;
+const IMPORT_MAX_REPLIES = 5;
+const IMPORT_MAX_TEXT = 5000;
+
+function importItemProblem(item) {
+  if (!item || typeof item !== 'object') return '格式不對';
+  if (typeof item.keyword !== 'string' || item.keyword.trim() === '' || item.keyword.length > 200) return '關鍵字空白或太長';
+  if (!Array.isArray(item.replies) || item.replies.length === 0 || item.replies.length > IMPORT_MAX_REPLIES) return `回覆要 1–${IMPORT_MAX_REPLIES} 則`;
+  for (const r of item.replies) {
+    if (!r || r.type !== 'text' || typeof r.text !== 'string' || r.text.trim() === '' || r.text.length > IMPORT_MAX_TEXT) {
+      return `只能匯入文字回覆，每則 ${IMPORT_MAX_TEXT} 字內`;
+    }
+  }
+  if (item.addTags !== undefined && (!Array.isArray(item.addTags) || item.addTags.some(t => typeof t !== 'string'))) return '標籤格式不對';
+  return null;
+}
+
+export async function handleImportKeywords(request, env, userId) {
+  let body;
+  try { body = await request.json(); } catch { body = null; }
+  const items = body && Array.isArray(body.items) ? body.items : null;
+  if (!items || items.length === 0) return jsonResponse({ success: false, error: '沒有要匯入的關鍵字' }, 400);
+  if (items.length > IMPORT_MAX_ITEMS) return jsonResponse({ success: false, error: `一次最多 ${IMPORT_MAX_ITEMS} 筆` }, 400);
+  for (const [i, item] of items.entries()) {
+    const problem = importItemProblem(item);
+    if (problem) return jsonResponse({ success: false, error: `第 ${i + 1} 筆：${problem}` }, 400);
+  }
+
+  const store = await openBotStore(env, userId);
+  const list = await store.getOr('keywords', []);
+  const existing = new Set(list.map(k => k && k.keyword));
+  const added = [];
+  const skipped = [];
+  const tags = [];
+  for (const item of items) {
+    const keyword = item.keyword.trim();
+    if (existing.has(keyword)) { skipped.push(keyword); continue; }
+    const addTags = (item.addTags || []).map(t => t.trim()).filter(Boolean);
+    list.push({
+      keyword,
+      replies: item.replies.map(r => ({ type: 'text', text: r.text })),
+      addTags,
+      removeTags: [],
+    });
+    existing.add(keyword);
+    added.push(keyword);
+    for (const t of addTags) if (!tags.includes(t)) tags.push(t);
+  }
+
+  if (added.length > 0) {
+    await store.put('keywords', list);
+    for (const t of tags) await ensureTagExists(store, t);
+  }
+  return jsonResponse({ success: true, added, skipped });
+}
+
 // 取得所有 keyword replies
 export async function handleListKeywordReplies(env, userId) {
   const store = await openBotStore(env, userId);
@@ -134,6 +196,7 @@ async function handleKeywordStats(request, env, userId) {
 export function route(request, env, userId, pathname) {
 
   if (pathname === "/keyword/save") return handleSaveKeywordReply(request, env, userId);
+  if (pathname === "/keyword/import" && request.method === "POST") return handleImportKeywords(request, env, userId);
   if (pathname === "/keyword/list") return handleListKeywordReplies(env, userId);
   if (pathname === "/keyword/delete") return handleDeleteKeywordReply(request, env, userId);
   if (pathname === "/keyword/stats") return handleKeywordStats(request, env, userId);
