@@ -30,3 +30,9 @@ describe('Rich Menu 畫框（Tim 2026-12-09）', () => {
         assert.match(js, /document\.addEventListener\('mouseup', \(e\) => \{\s*mouseCoordsEl\.style\.display = "none";\s*if \(!drawing\) return;/);
     });
 });
+
+it('取消編輯視窗（新增區域）時重繪畫布，清掉未儲存的紅框', () => {
+  const src = readFileSync(new URL('../../js/richmenu.js', import.meta.url), 'utf8');
+  const fn = src.slice(src.indexOf('async function openEditModal'));
+  assert.match(fn, /modalEl\.addEventListener\("hidden\.bs\.modal", \(\) => redrawCanvasWithAreas\(\), \{ once: true \}\);\s*\n\s*modal\.show\(\);/);
+});

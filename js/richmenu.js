@@ -269,6 +269,8 @@ async function openEditModal(area, index) {
 
   // 1. 準備並產生 UI
   setInnerHTML(container, `<p class="text-muted text-center py-3"><span class="spinner-border spinner-border-sm me-2"></span>載入中...</p>`);
+  // 取消／關閉視窗後重繪：新增區域沒儲存就不該留紅框
+  modalEl.addEventListener("hidden.bs.modal", () => redrawCanvasWithAreas(), { once: true });
   modal.show();
 
   if (!productCatalogLoaded) {
