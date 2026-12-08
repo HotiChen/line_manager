@@ -1,6 +1,7 @@
 import { jsonResponse } from "../lib/utils.js";
 import { openBotStore } from "../lib/bot_store.js";
 import { ensureTagExists } from "../lib/tag_system.js";
+import { repliesProblem } from "../lib/reply_rules.js";
 
 // 儲存一組 keyword + replies
 export async function handleSaveKeywordReply(request, env, userId) {
@@ -10,6 +11,8 @@ export async function handleSaveKeywordReply(request, env, userId) {
     console.warn("❌ [Save] 缺少必要欄位");
     return jsonResponse({ success: false, error: "缺少必要欄位" }, 400);
   }
+  const problem = repliesProblem(replies);
+  if (problem) return jsonResponse({ success: false, error: problem }, 400);
 
   const store = await openBotStore(env, userId);
   const existing = await store.getOr('keywords', []);

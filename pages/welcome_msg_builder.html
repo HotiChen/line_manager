@@ -1,37 +1,50 @@
-<!DOCTYPE html>
-<html lang="zh-Hant">
-<head>
-  <meta charset="UTF-8" />
-  <title>歡迎訊息設定</title>
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet" />
-</head>
-<body class="p-4">
-  <div class="container">
-    <h2 class="mb-4">👋 歡迎訊息設定</h2>
-
-    <!-- 訊息類型 -->
-    <div class="mb-3">
-      <label for="welcome-type" class="form-label">選擇訊息類型</label>
-      <select id="welcome-type" class="form-select">
-        <option value="text">文字訊息</option>
-        <option value="imagemap">Imagemap 訊息</option>
-        <option value="flex">圖文訊息</option>
-        <!-- 可擴充更多 -->
-      </select>
+<!-- 歡迎訊息（Tim 2026-12-08：跟關鍵字同一個回覆編輯器 —— 說明｜手機預覽｜編輯） -->
+<div class="container-fluid py-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+    <div>
+      <h4 class="mb-1"><i class="bi bi-chat-heart text-primary"></i> 歡迎訊息</h4>
+      <p class="text-muted mb-0">客人加好友（或解除封鎖）時自動送出，一次最多 5 則</p>
     </div>
-
-    <!-- 動態欄位插入區 -->
-    <div id="welcome-dynamic-fields" class="mb-3"></div>
-
-    <!-- 預覽區 -->
-    <div class="mb-3">
-      <label class="form-label">✅ 已選擇訊息預覽</label>
-      <div id="welcome-preview" class="border p-2 bg-light">尚未選擇</div>
-    </div>
-
-    <button id="save-welcome" class="btn btn-primary">💾 儲存歡迎訊息</button>
   </div>
 
-  <script type="module" src="../js/welcome_msg_builder.js"></script>
-</body>
-</html>
+  <div class="row">
+    <!-- 左：開關與說明 -->
+    <div class="col-xl-3 col-lg-4 mb-3">
+      <div class="card">
+        <div class="card-body">
+          <div class="form-check form-switch mb-2">
+            <input class="form-check-input" type="checkbox" role="switch" id="welcome-enabled">
+            <label class="form-check-label fw-bold" for="welcome-enabled">送出歡迎訊息</label>
+          </div>
+          <div id="welcome-state" class="small text-muted mb-3"></div>
+          <ul class="small text-muted ps-3 mb-0">
+            <li>文字裡可以用 (@name) 帶入客人的 LINE 名字</li>
+            <li>LINE 官方帳號後台（OA Manager）如果也開了「加入好友的歡迎訊息」，客人會收到兩份，記得關掉其中一邊</li>
+            <li>Quick Reply 會掛在最後一則下面</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- 中：手機預覽 + 檢查 -->
+    <div class="col-xl-5 col-lg-4 mb-3">
+      <div class="d-flex align-items-center mb-2">
+        <h6 class="mb-0 me-auto">客人會收到</h6>
+        <span id="save-status" class="small"></span>
+      </div>
+      <div id="re-preview"></div>
+      <div id="re-check" class="fe-check mt-2"></div>
+    </div>
+
+    <!-- 右：編輯 -->
+    <div class="col-xl-4 col-lg-4 mb-3">
+      <div class="card fe-side">
+        <div class="card-body">
+          <div class="fw-bold small mb-1">回覆</div>
+          <div id="re-editor"></div>
+          <button type="button" class="btn btn-success w-100 mt-3" id="save-welcome"><i class="bi bi-check-lg"></i> 儲存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

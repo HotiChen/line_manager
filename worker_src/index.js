@@ -27,6 +27,7 @@ import * as tokenHandlers from "./handler/token.js";
 import * as richmenuHandlers from "./handler/richmenu.js";
 import * as flexHandlers from "./handler/flex.js";
 import * as imagemapHandlers from "./handler/imagemap.js";
+import * as WelcomeHandler from "./handler/welcome.js";
 import * as profileHandlers from "./handler/profile.js";
 import * as pushMessageHandlers from "./handler/push_message.js";
 import * as webhookHandlers from "./handler/webhook.js";
@@ -81,6 +82,7 @@ export default {
       pathname.startsWith("/member") ||
       pathname.startsWith("/tag") ||
       pathname.startsWith("/keyword") ||
+      pathname.startsWith("/welcome") ||
       pathname.startsWith("/image") ||
       pathname.startsWith("/media") ||
       pathname.startsWith("/team") ||
@@ -186,6 +188,7 @@ export default {
     if (pathname.startsWith("/imagemap")) return imagemapHandlers.route(request, env, userId, pathname);
     if (pathname.startsWith("/profile")) return profileHandlers.route(request, env, userId, pathname);
     if (pathname.startsWith("/keyword")) return KeywordReplyHandler.route(request, env, userId, pathname);
+    if (pathname.startsWith("/welcome")) return WelcomeHandler.route(request, env, userId, pathname);
     if (pathname.startsWith("/tag")) return TagHandler.route(request, env, userId, pathname);
     if (pathname.startsWith("/member")) return routeMember.route(request, env, userId, pathname, url);
     if (pathname.startsWith("/image")) return imageHandler.route(request, env, userId, pathname, url);

@@ -1,0 +1,70 @@
+/* 回覆編輯器（關鍵字、歡迎訊息共用，js/reply_editor.js）。版面沿用 Flex 編輯器的 fe-list-card／fe-side／fe-check。Tim 2026-12-08 */
+
+/* 手機預覽：LINE 對話框 */
+.re-phone {
+  max-width: 380px;
+  margin: 0 auto;
+  background: #8fa9d0;
+  border-radius: 18px;
+  padding: 14px 10px;
+  min-height: 420px;
+  display: flex;
+  flex-direction: column;
+}
+.re-chat { display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; }
+.re-empty { color: #f1f5f9; text-align: center; font-size: 13px; margin-top: 40%; }
+.re-msg { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; }
+.re-avatar { flex: 0 0 30px; height: 30px; border-radius: 50%; background: #cbd5e1; }
+.re-bubble {
+  background: #fff;
+  border-radius: 16px;
+  padding: 8px 12px;
+  max-width: 260px;
+  font-size: 14px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.re-bubble.re-bad { background: #fee2e2; color: #991b1b; font-size: 12.5px; }
+.re-image { max-width: 220px; max-height: 260px; border-radius: 12px; background: #e2e8f0; }
+.re-flex { zoom: .8; max-width: 330px; overflow-x: auto; }
+.re-flex .lyInner { display: flex; gap: 8px; width: max-content; }
+.re-flex .lyItem { flex: 0 0 auto; max-width: none !important; margin-left: 0 !important; background: #fff; border-radius: 12px; overflow: hidden; }
+.re-qr-chips { display: flex; gap: 6px; overflow-x: auto; padding-top: 10px; }
+.re-chip {
+  flex: 0 0 auto;
+  background: #fff;
+  border: 1px solid #06c755;
+  color: #06c755;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+/* 編輯區 */
+.re-replies { display: flex; flex-direction: column; gap: 8px; }
+.re-card { border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; padding: 6px 8px; }
+.re-card.re-dragging { opacity: .5; }
+.re-card.re-drop { border-color: #0d6efd; box-shadow: 0 0 0 3px rgba(13, 110, 253, .2); }
+.re-card.re-flash { border-color: #f97316; box-shadow: 0 0 0 3px rgba(249, 115, 22, .25); }
+.re-card-head { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
+.re-card-head .re-type { width: auto; min-width: 7em; margin-right: auto; }
+.re-handle { cursor: grab; color: #94a3b8; padding: 0 4px; user-select: none; touch-action: none; }
+.re-card-issue:empty { display: none; }
+.re-thumb { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; background: #e2e8f0; }
+.re-add { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 10px 0 4px; }
+.re-qr { border-top: 1px solid #e5e7eb; margin-top: 10px; padding-top: 8px; }
+.re-list-row { cursor: pointer; }
+.re-list-row.re-active { background: #e7f1ff; box-shadow: inset 3px 0 0 #0d6efd; }
+.re-list-meta { font-size: 12px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 嵌入的編輯器大視窗（js/shared/embedded_editor.js） */
+.lm-embedded-editor { position: fixed; inset: 0; z-index: 2000; background: rgba(0, 0, 0, .45); display: flex; padding: 16px; }
+.lm-embedded-editor-panel { flex: 1; display: flex; flex-direction: column; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 10px 40px rgba(0, 0, 0, .3); }
+.lm-embedded-editor-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #eee; }
+.lm-embedded-editor iframe { flex: 1; width: 100%; border: 0; }
+
+@media (max-width: 575.98px) {
+  .re-phone { min-height: 300px; }
+  .lm-embedded-editor { padding: 0; }
+}

@@ -20,6 +20,8 @@ const PROTECTED_PREFIXES = [
   "/profile",
   "/member",
   "/keyword",
+  // 歡迎訊息（handler/welcome.js）
+  "/welcome",
   "/tag",
   "/quickreply",
   "/quick_reply",

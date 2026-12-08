@@ -53,6 +53,16 @@ export async function formatReplyMessage(reply, env, userId) {
         case 'text':
             return { type: 'text', text: reply.text };
 
+        case 'image': {
+            // 回覆編輯器的圖片（先上傳到 /media/f/，Tim 2026-12-08）；LINE 只收 https
+            const url = typeof reply.url === 'string' ? reply.url : '';
+            if (!url.startsWith('https://')) {
+                logger.warn('LINE_CLIENT', '圖片回覆沒有 https 網址，略過');
+                return null;
+            }
+            return { type: 'image', originalContentUrl: url, previewImageUrl: url };
+        }
+
         case 'flex': {
             let contents = reply.contents;
             // 如果只有 id，嘗試從 KV 抓取
