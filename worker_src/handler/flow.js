@@ -12,10 +12,10 @@ function legacyListKey(userId, botId) {
     return `flow_list_${userId}_${botId}`;
 }
 
-function flowKeyFor(userId, botId, flowId) {
+export function flowKeyFor(userId, botId, flowId) {
     return usableBotId(botId) ? BotKeys.flow(botId, flowId) : legacyFlowKey(userId, botId, flowId);
 }
-function listKeyFor(userId, botId) {
+export function listKeyFor(userId, botId) {
     return usableBotId(botId) ? BotKeys.flowList(botId) : legacyListKey(userId, botId);
 }
 function versionPrefixFor(userId, botId, flowId) {
@@ -36,7 +36,7 @@ async function getActiveBotId(request, env, userId) {
     return "default";
 }
 
-async function readFlowRaw(env, userId, botId, flowId) {
+export async function readFlowRaw(env, userId, botId, flowId) {
     const primary = await env.KV_LINE_STORAGE.get(flowKeyFor(userId, botId, flowId));
     if (primary !== null) return primary;
     if (usableBotId(botId)) {
@@ -47,7 +47,7 @@ async function readFlowRaw(env, userId, botId, flowId) {
     return null;
 }
 
-async function readFlowIdList(env, userId, botId) {
+export async function readFlowIdList(env, userId, botId) {
     const primaryRaw = await env.KV_LINE_STORAGE.get(listKeyFor(userId, botId));
     const ids = new Set(primaryRaw ? JSON.parse(primaryRaw) : []);
     if (usableBotId(botId)) {

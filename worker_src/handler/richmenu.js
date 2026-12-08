@@ -324,7 +324,7 @@ async function getActiveToken(env, userId) {
  * Why: 原本只留 `Add Failed: 400`，使用者看不出是尺寸不對、別名重複還是 token 失效。
  * LINE 的 body 幾乎總是說得很清楚，丟掉它等於把唯一的線索丟掉。
  */
-async function lineError(response, prefix) {
+export async function lineError(response, prefix) {
   let detail;
   try {
     detail = (await response.text()).slice(0, 500);
@@ -338,7 +338,7 @@ async function lineError(response, prefix) {
  * validateMenuShape
  * 在送出前擋掉 LINE 一定會拒絕的輸入。
  */
-function validateMenuShape(item) {
+export function validateMenuShape(item) {
   const chatBarText = item.chatBarText || "選單";
   if ([...chatBarText].length > CHAT_BAR_TEXT_MAX) {
     throw new Error(`chatBarText 超過 ${CHAT_BAR_TEXT_MAX} 字上限（目前 ${[...chatBarText].length} 字）`);
@@ -356,7 +356,7 @@ function validateMenuShape(item) {
 }
 
 /** 建立一個 Rich Menu，回傳新的 richMenuId */
-async function createRichMenu(item, token) {
+export async function createRichMenu(item, token) {
   const res = await fetch(`${LINE_API}/richmenu`, {
     method: "POST",
     headers: {
@@ -380,7 +380,7 @@ async function createRichMenu(item, token) {
 }
 
 /** 上傳圖片內容到指定選單 */
-async function uploadRichMenuImage(richMenuId, imageFile, token) {
+export async function uploadRichMenuImage(richMenuId, imageFile, token) {
   const res = await fetch(`${LINE_DATA_API}/richmenu/${richMenuId}/content`, {
     method: "POST",
     headers: {
@@ -415,7 +415,7 @@ async function copyRichMenuImage(fromRichMenuId, toRichMenuId, token) {
 }
 
 /** 盡力刪除一個選單；清理路徑上的失敗只記 log，不要蓋掉原始錯誤 */
-async function deleteRichMenuQuietly(richMenuId, token) {
+export async function deleteRichMenuQuietly(richMenuId, token) {
   try {
     await fetch(`${LINE_API}/richmenu/${richMenuId}`, {
       method: "DELETE",
@@ -426,7 +426,7 @@ async function deleteRichMenuQuietly(richMenuId, token) {
   }
 }
 
-async function fetchAliasList(token) {
+export async function fetchAliasList(token) {
   const res = await fetch(`${LINE_API}/richmenu/alias/list`, {
     headers: { Authorization: `Bearer ${token}` }
   });
@@ -474,7 +474,7 @@ async function setDefaultRichMenu(richMenuId, token) {
   if (!res.ok) throw await lineError(res, "設定預設選單失敗");
 }
 
-async function getDefaultRichMenuId(token) {
+export async function getDefaultRichMenuId(token) {
   try {
     const res = await fetch(`${LINE_API}/user/all/richmenu`, {
       headers: { Authorization: `Bearer ${token}` }

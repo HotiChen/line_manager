@@ -53,6 +53,24 @@
       </div>
     </div>
 
+    <div class="card p-4 mb-4 shadow-sm" id="transfer-card">
+      <h5 class="fw-bold mb-2">設定搬家</h5>
+      <p class="small text-muted mb-3">
+        把目前選的官方帳號的設定（關鍵字、Flex、Imagemap、Quick Reply、歡迎訊息、Flow、Rich Menu、分眾規則）匯出成檔案，
+        再到另一個帳號匯入。匯入只新增、不覆蓋；會員資料、token 不會被帶走。IP 串接的按鈕會保留並列成「待處理」。只有擁有者能用。
+      </p>
+      <div class="d-flex gap-2 flex-wrap">
+        <button class="btn btn-outline-primary" id="transfer-export">匯出目前帳號的設定</button>
+        <button class="btn btn-outline-success" id="transfer-import">匯入設定檔到目前帳號</button>
+        <input type="file" id="transfer-file" accept="application/json,.json" class="d-none">
+      </div>
+      <p id="transfer-status" class="small mt-2 text-muted"></p>
+      <div class="mt-2">
+        <div class="fw-bold small mb-1">最近一次匯入</div>
+        <div id="transfer-report" class="small"></div>
+      </div>
+    </div>
+
     <p id="status" class="fw-bold"></p>
   </div>
 

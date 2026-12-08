@@ -2,6 +2,7 @@ import { setInnerHTML } from "../helper/security.js";
 import { apiBase, getUserId, setUserId } from "../helper/state.js";
 import { api } from "../helper/api.client.js";
 import { showConfirm } from "../helper/modal.helper.js";
+import { initSettingsTransfer } from "./settings_transfer.js";
 
 let projectData = {}; // 用於存儲專案名稱和 Token 的對應
 
@@ -24,6 +25,7 @@ export async function pageInit(pageData) {
   } else {
     await loadProfile();
     bindEvents(); // 綁定按鈕事件
+    initSettingsTransfer();
   }
 }
 

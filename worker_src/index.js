@@ -9,6 +9,7 @@ import { rateLimitMiddleware } from "./middleware/rate_limiter.js";
 import * as KeywordReplyHandler from "./handler/keyword_reply.js";
 import * as TagHandler from "./handler/tag.js";
 import * as routeMember from "./handler/member.js";
+import * as SettingsTransferHandler from "./handler/settings_transfer.js";
 import * as imageHandler from "./handler/image_msg.js";
 import * as QuickReplyHandler from "./handler/quick_reply.js";
 import * as TeamHandler from "./handler/team.js";
@@ -89,6 +90,7 @@ export default {
       pathname.startsWith("/admin") ||
       pathname.startsWith("/tier") ||
       pathname.startsWith("/flow") ||
+      pathname.startsWith("/transfer") ||
       pathname.startsWith("/stats") ||
       pathname.startsWith("/debug") ||
       pathname.startsWith("/api") ||
@@ -191,6 +193,7 @@ export default {
     if (pathname.startsWith("/team")) return TeamHandler.route(request, env, userId, pathname);
     if (pathname.startsWith("/user/bot")) return BotHandler.route(request, env, userId, pathname);
     if (pathname.startsWith("/flow")) return FlowHandler.route(request, env, userId, pathname);
+    if (pathname.startsWith("/transfer")) return SettingsTransferHandler.route(request, env, userId, pathname);
     if (pathname.startsWith("/quickreply")) return QuickReplyHandler.route(request, env, userId, pathname);
     if (pathname === "/api/webhook") return webhookHandlers.handleWebhookRequest(request, env, ctx);
     if (pathname === "/features" && request.method === "GET") {

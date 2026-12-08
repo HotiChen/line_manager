@@ -25,6 +25,8 @@ const PROTECTED_PREFIXES = [
   "/quick_reply",
   "/tier",
   "/flow",
+  // 設定匯出／匯入（owner 限定，見 handler/settings_transfer.js）
+  "/transfer",
   "/stats",
   "/user/bot",
   "/image",

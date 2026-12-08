@@ -118,6 +118,9 @@ export const BotKeys = {
     flow: (botId, flowId) => botKey(botId, 'flow', flowId),
     flowVersion: (botId, flowId, version) => botKey(botId, 'flow_version', flowId, String(version)),
 
+    // ── 設定匯入（最近一次的報告：跳過、改名、待處理）──
+    importReport: (botId) => botKey(botId, 'import_report'),
+
     // ── 橋接 API（垂直後端以「系統」身分呼叫）──
     // 系統、service key、冪等紀錄、稽核紀錄在 D1（BRIDGE_DB，見 migrations/）；KV 只留下面兩種高頻、可容忍近似值的資料。
     /** LINE 額度快取，period 是 YYYYMM。額度是 per bot，不是 per system */
