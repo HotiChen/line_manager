@@ -12,7 +12,7 @@ import {
   upper2digit
 } from '../js/flex2html.js';
 
-export function createNameCardComponent(components, clickable, editable, swiper) {
+export function createNameCardComponent(components, clickable, editable, swiper, parentLayout) {
   var returnComp = document.createElement("div");
   returnComp.style.borderRadius = "5px";
 
@@ -98,7 +98,7 @@ export function createNameCardComponent(components, clickable, editable, swiper)
               var vBoxObj = box_object(components, editable);
               var fragment = document.createDocumentFragment();
               for (var vContent of components.contents) {
-                fragment.appendChild(createNameCardComponent(vContent, clickable, editable, swiper));
+                fragment.appendChild(createNameCardComponent(vContent, clickable, editable, swiper, components.layout));
               }
               vBoxObj.appendChild(fragment);
               return vBoxObj;
@@ -118,6 +118,16 @@ export function createNameCardComponent(components, clickable, editable, swiper)
               return span;
             }
             break;
+
+          // 分隔線、填充、圖示：之前沒畫（樣板用到分隔線時整張預覽會壞掉）
+          case "separator":
+            return separator_object(parentLayout || "vertical", components);
+
+          case "filler":
+            return filler_object(components);
+
+          case "icon":
+            return icon_object(components);
 
           case "button":
             {

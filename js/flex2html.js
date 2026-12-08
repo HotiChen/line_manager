@@ -787,19 +787,6 @@ export function footer_struc(json) {
    }
    return `<div class="t1Footer" style="${backgroundColor}"><!-- inner --></div>`
 }
-function isGrayish(color) {
-   if (!color || !color.startsWith('#') || color.length < 4) return false;
-   const hex = color.substring(1);
-   if (hex.length === 3) {
-      const c = hex.split('').map(ch => ch + ch).join('');
-      return /^([0-9a-f]{2})\1\1$/i.test(c);
-   }
-   if (hex.length === 6) {
-      return /^([0-9a-f]{2})\1\1$/i.test(hex);
-   }
-   return false;
-}
-
 export function text_object(json) {
 
    let fl = '', exabs = '', exmgn = '', alg = '', grv = '';
@@ -874,14 +861,8 @@ export function text_object(json) {
    }
    text = (!text) ? '' : text
    const wrapper = document.createElement("div");
-   // 根據 color 判斷是否要套用次要文字樣式
-   let isSecondary = false;
-   if (!color || color === '') {
-      isSecondary = true;
-   } else {
-      const c = color.toLowerCase();
-      isSecondary = isGrayish(c);
-   }
+   // 沒指定顏色才套預設文字色；有指定的（含白字、灰字）照實際顏色畫，預覽才和 LINE 一致
+   const isSecondary = !color || color === '';
    let Ex2nd = isSecondary ? 'Ex2nd' : '';
    setInnerHTML(wrapper, `<div class="MdTxt flex-element ${fl} ${exabs} ${exmgn} ${alg} ${grv} ${size} ${ExWB} ${ExFntSty} ${ExTxtDec} ${ExWrap} ${Ex2nd} ${ext} ${exb} ${exl} ${exr}" data-flex-type="text" style="${style2}"><p>${text}<!-- content --></p></div>`);
    return wrapper.firstElementChild;

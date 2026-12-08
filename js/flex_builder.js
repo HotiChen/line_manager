@@ -186,7 +186,7 @@ import {
   searchMessages,
   uploadImage
 } from "../helper/message.helper.js";
-import { systemTemplates } from "./shared/flex_templates.js";
+import { systemTemplates, templateList } from "./shared/flex_templates.js";
 import {
   EMPTY_CATALOG,
   loadProductCatalog,
@@ -1011,26 +1011,14 @@ export async function pageInit(pageData) {
     if (wrapper) {
       setInnerHTML(wrapper, ""); // Clear previous slides
 
-      Object.values(systemTemplates).forEach(template => {
-        let bubbles = [];
-        if (template.type === 'carousel' && Array.isArray(template.contents)) {
-          bubbles = template.contents;
-        } else if (template.type === 'bubble') {
-          bubbles.push(template);
-        } else if (template.type === 'flex' && template.contents && template.contents.type === 'bubble') {
-          bubbles.push(template.contents);
-        }
-
-        bubbles.forEach(bubble => {
-          if (bubble && bubble.type === 'bubble') {
-            const slide = document.createElement("div");
-            slide.className = "swiper-slide flex-preview-wrapper"; // Add the wrapper class for styling
-            slide.templateJson = bubble; // Attach the JSON object to the slide element
-            const preview = createNameCardComponent(bubble, false, false, null);
-            slide.appendChild(preview);
-            wrapper.appendChild(slide);
-          }
-        });
+      templateList.forEach(({ name, bubble }) => {
+        const slide = document.createElement("div");
+        slide.className = "swiper-slide";
+        slide.templateJson = bubble; // Attach the JSON object to the slide element
+        slide.dataset.templateName = name;
+        // 用和編輯器同一個畫法，預覽才和加進去後一樣
+        slide.appendChild(renderFlexEditable(bubble));
+        wrapper.appendChild(slide);
       });
     }
 
@@ -1075,11 +1063,12 @@ export async function pageInit(pageData) {
     // 新增程式碼：更新樣板頁碼顯示
     const currentPageDisplay = document.getElementById("template-page-number");
     if (currentPageDisplay) {
-      templateSwiper.on("slideChange", () => {
-        currentPageDisplay.textContent = `樣板 ${templateSwiper.activeIndex + 1} / ${templateSwiper.slides.length}`;
-      });
-      // 初始設定
-      currentPageDisplay.textContent = `樣板 ${templateSwiper.activeIndex + 1} / ${templateSwiper.slides.length}`;
+      const showPage = () => {
+        const cur = templateSwiper.slides[templateSwiper.activeIndex];
+        currentPageDisplay.textContent = `${cur?.dataset.templateName || '樣板'}（${templateSwiper.activeIndex + 1} / ${templateSwiper.slides.length}）`;
+      };
+      templateSwiper.on("slideChange", showPage);
+      showPage();
     }
   });
 
