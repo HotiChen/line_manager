@@ -293,7 +293,9 @@ function nodeMatchesAction(node, action) {
   switch (action.type) {
     case 'uri': return node.type === 'url' && d.url === action.uri;
     case 'postback': return node.type === 'postback' && !d.isMenuSwitch && d.data === action.data;
-    case 'richmenuswitch': return node.type === 'postback' && d.isMenuSwitch === true && d.targetRichmenuId === action.richMenuAliasId;
+    case 'richmenuswitch':
+      if (node.type === 'richmenu') return (!!d.alias && d.alias === action.richMenuAliasId) || (!!d.richmenuId && d.richmenuId === action.richMenuAliasId);
+      return node.type === 'postback' && d.isMenuSwitch === true && d.targetRichmenuId === action.richMenuAliasId;
     case 'message':
       if (node.type === 'message_text') return d.text === action.text;
       if (node.type === 'keyword') return typeof d.label === 'string' && d.label === `🔑 ${action.text}`;

@@ -255,6 +255,30 @@ describe('helper/flow_bridge.js — 寫回 Rich Menu（planRichMenuWriteBack）'
         ],
     });
 
+    it('切換按鈕直接連到目標 Richmenu 節點（展開後的樣子）：沒改接、不產生變更', async () => {
+        const { planRichMenuWriteBack } = await import('../../helper/flow_bridge.js');
+        const { nodes } = base();
+        nodes.push({ id: 'rmMember', type: 'richmenu', data: { richmenuId: 'richmenu-member', alias: 'member', name: '會員' } });
+        const edges = [{ source: 'rm', sourceHandle: 'button_2', target: 'rmMember' }];
+        const plan = planRichMenuWriteBack({ menuNodeId: 'rm', buttons: btns, nodes, edges, aliases: [{ richMenuAliasId: 'member', richMenuId: 'richmenu-member' }] });
+        assert.equal(plan.changes.length, 0);
+        assert.equal(plan.errors.length, 0);
+        assert.equal(plan.areas[2].action.richMenuAliasId, 'member');
+    });
+
+    it('展開 Richmenu 的切換按鈕：直接連目標選單，不再夾 Menu Switch 中間節點（只有解析不到時才退回）', async () => {
+        const { readFileSync } = await import('node:fs');
+        const src = readFileSync(new URL('../../js/flow_designer.js', import.meta.url), 'utf8');
+        const i = src.indexOf("case 'richmenuswitch': {");
+        const body = src.slice(i, src.indexOf('default:', i));
+        assert.match(body, /newNode = targetNode;/);
+        assert.match(body, /keepOwnership = true/);
+        // Menu Switch 節點只出現在「解析不到」的退路裡
+        assert.equal((body.match(/isMenuSwitch = true/g) || []).length, 1);
+        assert.ok(body.indexOf('isMenuSwitch = true') > body.indexOf('} else {'));
+        assert.doesNotMatch(body, /createEdge\(switchNode/);
+    });
+
     it('從選單圖上的紅點手拉的線（舊存檔是 btn_N）也算數', async () => {
         const { planRichMenuWriteBack } = await import('../../helper/flow_bridge.js');
         const { nodes } = base();

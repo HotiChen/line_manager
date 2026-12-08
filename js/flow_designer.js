@@ -11,6 +11,8 @@ import { toast } from '../helper/toast.js';
 import { showLoader, hideLoader } from './shared/loader.js';
 import { extractFlexButtons } from '../helper/flex_buttons.js';
 import { layoutFlow, centerOn } from '../helper/flow_layout.js';
+import { collectOwnedDescendants } from '../helper/flow_delete.js';
+import { uniqueKeyword } from '../helper/flow_keyword.js';
 import { dataLoader } from './flow_designer_data_loader.js';
 import FlowNodeAdapter from './flow_node_adapter.js';
 import { ApiClient as api } from '../helper/api.client.js';
@@ -343,8 +345,6 @@ export class FlowDesigner {
         localStorage.removeItem('flow_designer_draft');
         this.createMinimap();
         this.initNodePalette();
-        // 初始狀態推入 history
-        this.pushHistory();
     }
 
     initNodePalette() {
@@ -1896,6 +1896,21 @@ export class FlowDesigner {
         }
 
         this.pushHistory();
+        // 一顆按鈕／一個區域只能做一件事：從同一個紅點再拉一條線 = 改接（舊線換掉）
+        const srcNode = this.nodes.find(n => n.id === sourceId);
+        const isSlot = srcNode && /^(button_|btn_|action_)\d+$/.test(String(sourceHandle || '')) &&
+            (srcNode.type === NodeTypes.RICHMENU || srcNode.type === NodeTypes.MESSAGE_IMAGEMAP);
+        if (isSlot) {
+            const old = this.edges.filter(e => e.source === sourceId && e.sourceHandle === sourceHandle);
+            for (const o of old) {
+                if (o._abortController) o._abortController.abort();
+                for (const el of this.svgLayer.querySelectorAll(`[id="${o.id}"], circle[data-edge-id="${o.id}"], circle[data-edge-retarget="${o.id}"]`)) el.remove();
+            }
+            if (old.length) {
+                this.edges = this.edges.filter(e => !old.includes(e));
+                toast.info('這顆按鈕只能接一個目標，已改接到新的');
+            }
+        }
         const edgeId = `edge_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
         const edge = {
             id: edgeId,
@@ -2402,28 +2417,37 @@ export class FlowDesigner {
     // Undo / Redo
     // ─────────────────────────────────────────────
 
+    // 歷史 = 每次「動作前」的畫面。history[historyIndex] 是下一次 Ctrl+Z 要還原成的樣子。
+    // 第一次 undo 時把「現在」補存一筆在後面，這樣 redo 才回得去。
+    _snapshot() {
+        return { nodes: JSON.parse(JSON.stringify(this.nodes)), edges: JSON.parse(JSON.stringify(this.edges)) };
+    }
+
     pushHistory() {
-        // 捨棄「當前位置之後」的未來歷史（新操作取代 redo 路徑）
+        // undo 之後又做新動作：丟掉 redo 路徑（含補存的「現在」）
         this.history = this.history.slice(0, this.historyIndex + 1);
-        this.history.push({
-            nodes: JSON.parse(JSON.stringify(this.nodes)),
-            edges: JSON.parse(JSON.stringify(this.edges))
-        });
+        this._redoReady = false;
+        this.history.push(this._snapshot());
         if (this.history.length > this.maxHistory) this.history.shift();
         else this.historyIndex++;
     }
 
     undo() {
-        if (this.historyIndex <= 0) { toast.info('已是最早的操作'); return; }
-        this.historyIndex--;
+        if (this.historyIndex < 0) { toast.info('已是最早的操作'); return; }
+        if (!this._redoReady) { // 還在最新狀態：先把現在存起來，redo 才有地方回
+            this.history = this.history.slice(0, this.historyIndex + 1);
+            this.history.push(this._snapshot());
+            this._redoReady = true;
+        }
         this._applyHistorySnapshot(this.history[this.historyIndex]);
+        this.historyIndex--;
         toast.success('↩ 已還原');
     }
 
     redo() {
-        if (this.historyIndex >= this.history.length - 1) { toast.info('沒有可重做的操作'); return; }
+        if (!this._redoReady || this.historyIndex + 2 > this.history.length - 1) { toast.info('沒有可重做的操作'); return; }
         this.historyIndex++;
-        this._applyHistorySnapshot(this.history[this.historyIndex]);
+        this._applyHistorySnapshot(this.history[this.historyIndex + 1]);
         toast.success('↪ 已重做');
     }
 
@@ -2464,6 +2488,15 @@ export class FlowDesigner {
             const newId = `node_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
             idMap[node.id] = newId;
             return { ...JSON.parse(JSON.stringify(node)), id: newId, position: { x: node.position.x + 60, y: node.position.y + 60 } };
+        });
+
+        // 關鍵字不能重複：貼上的關鍵字節點改成「價目-2」這類
+        const takenKw = this.nodes.filter(n => n.type === NodeTypes.KEYWORD).map(n => n.data && n.data.keyword);
+        newNodes.forEach(n => {
+            if (n.type !== NodeTypes.KEYWORD || !n.data || !n.data.keyword) return;
+            const kw = uniqueKeyword(n.data.keyword, takenKw);
+            takenKw.push(kw);
+            if (kw !== n.data.keyword) { n.data.keyword = kw; n.data.label = `🔑 ${kw}`; }
         });
 
         const newEdges = this.clipboard.edges.map(edge => ({
@@ -3946,7 +3979,7 @@ export class FlowDesigner {
 
                 const position = { x: baseX, y: currentY };
                 let newNode = null;
-
+                let keepOwnership = false;
 
                 try {
                     // 添加微小延遲避免 Date.now() ID 衝突
@@ -4020,57 +4053,20 @@ export class FlowDesigner {
                             }
                             break;
 
-                        case 'richmenuswitch':
+                        case 'richmenuswitch': {
+                            // 切換按鈕直接連到目標 Richmenu（和手動畫新框、選 Richmenu 的做法一致），不再夾一個 Menu Switch 節點
                             const targetAliasOrId = action.richMenuAliasId;
-
-                            // 第一步：創建 Menu Switch 中間節點
-                            const switchNode = this.addNode(NodeTypes.POSTBACK, position, true);
-                            if (switchNode && switchNode.data) {
-                                switchNode.data.data = `switch_to_${targetAliasOrId}`;
-                                switchNode.data.label = `🔄 ${i + 1} - Menu Switch`;
-                                switchNode.data.displayText = `切換到: ${action.label || button.label || targetAliasOrId}`;
-
-                                // 設置特殊標記表示這是 menu switch
-                                switchNode.data.isMenuSwitch = true;
-                                switchNode.data.targetRichmenuId = targetAliasOrId;
-
-                                // 重新渲染 switch 節點
-                                const switchElement = document.getElementById(switchNode.id);
-                                if (switchElement) {
-                                    switchElement.remove();
-                                    this.renderNode(switchNode);
-                                }
-
-                            }
-
-                            // 第二步：解析目標 Richmenu 並創建/連接
                             const actualRichmenuId = await dataLoader.resolveRichmenuAlias(targetAliasOrId);
 
-                            if (!actualRichmenuId) {
-                                console.error(`[自動展開] 無法解析 Richmenu ID/Alias: ${targetAliasOrId}`);
-                                newNode = switchNode; // 至少保留 switch 節點
-                                break;
-                            }
+                            let targetNode = actualRichmenuId
+                                ? this.nodes.find(n => n.type === NodeTypes.RICHMENU && n.data.richmenuId === actualRichmenuId)
+                                : null;
 
-
-                            // 第三步：查找或創建目標 Richmenu
-                            const targetRichmenuPosition = {
-                                x: position.x + 300, // Menu Switch 右側
-                                y: position.y
-                            };
-
-                            let targetNode = this.nodes.find(n =>
-                                n.type === NodeTypes.RICHMENU &&
-                                n.data.richmenuId === actualRichmenuId
-                            );
-
-                            if (targetNode) {
-                            } else {
-                                targetNode = this.addNode(NodeTypes.RICHMENU, targetRichmenuPosition, true);
+                            if (!targetNode && actualRichmenuId) {
+                                targetNode = this.addNode(NodeTypes.RICHMENU, { x: position.x, y: position.y }, true);
                                 if (targetNode) {
                                     try {
                                         const details = await dataLoader.loadRichmenuDetails(actualRichmenuId);
-
                                         if (details) {
                                             targetNode.data.richmenuId = details.richMenuId;
                                             targetNode.data.alias = details.alias || '';
@@ -4078,15 +4074,13 @@ export class FlowDesigner {
                                             targetNode.data.buttons = details.buttons;
                                             targetNode.data.imageUrl = details.imageUrl;
                                             targetNode.data.size = details.size;
-                                            targetNode.data.isAutoCreated = true;  // ✅ 標記為自動創建
+                                            targetNode.data.isAutoCreated = true;
 
                                             const element = document.getElementById(targetNode.id);
                                             if (element) {
                                                 element.remove();
                                                 this.renderNode(targetNode);
                                             }
-
-                                            // 只有新創建的節點才需要繼續展開
                                             if (!processedRichmenus.has(actualRichmenuId)) {
                                                 await this.expandRichmenuButtons(targetNode, processedRichmenus);
                                             }
@@ -4097,21 +4091,36 @@ export class FlowDesigner {
                                 }
                             }
 
-                            // 第四步：創建 Menu Switch -> 目標 Richmenu 的連接
-                            if (switchNode && targetNode) {
-                                this.createEdge(switchNode.id, null, targetNode.id, null);
+                            if (targetNode) {
+                                newNode = targetNode;
+                                keepOwnership = true; // 目標選單是獨立節點，不算這個按鈕「展開出來的」
+                            } else {
+                                // 解析不到目標選單：退回舊做法，留一個 Menu Switch 節點讓人看得到
+                                console.error(`[自動展開] 無法解析 Richmenu ID/Alias: ${targetAliasOrId}`);
+                                const switchNode = this.addNode(NodeTypes.POSTBACK, position, true);
+                                if (switchNode && switchNode.data) {
+                                    switchNode.data.data = `switch_to_${targetAliasOrId}`;
+                                    switchNode.data.label = `🔄 ${i + 1} - Menu Switch`;
+                                    switchNode.data.displayText = `切換到: ${action.label || button.label || targetAliasOrId}`;
+                                    switchNode.data.isMenuSwitch = true;
+                                    switchNode.data.targetRichmenuId = targetAliasOrId;
+                                    const switchElement = document.getElementById(switchNode.id);
+                                    if (switchElement) {
+                                        switchElement.remove();
+                                        this.renderNode(switchNode);
+                                    }
+                                }
+                                newNode = switchNode;
                             }
-
-                            // 返回 switchNode（這樣主 Richmenu 會連到 switch node）
-                            newNode = switchNode;
                             break;
+                        }
 
                         default:
                             console.warn(`[自動展開] 未知的動作類型: ${action.type}`);
                     }
 
                     if (newNode) {
-                        if (newNode.data) newNode.data.expandedFrom = richmenuNode.id; // 重設時用來找回自己展開出來的節點
+                        if (newNode.data && !keepOwnership) newNode.data.expandedFrom = richmenuNode.id; // 重設時用來找回自己展開出來的節點
                         this.createEdge(richmenuNode.id, `button_${i}`, newNode.id, null);
                     } else {
                         console.error(`[自動展開] 節點創建失敗，按鈕 ${i + 1}`);
@@ -4986,7 +4995,6 @@ export class FlowDesigner {
             if (el) { el.style.left = `${p.x}px`; el.style.top = `${p.y}px`; }
         }
         this.nodes.forEach(n => this.updateConnectedEdges(n.id));
-        this.pushHistory(); // 再記一筆整理後的狀態：undo 是退回上一筆，這樣一次就回到整理前
         this.updateMinimap();
         this.saveToLocalStorage();
         this.fitScreen();
@@ -5083,11 +5091,11 @@ export class FlowDesigner {
      */
     deleteNode(nodeId) {
         // 收集所有要刪除的節點（包含子節點）
-        const nodesToDelete = this.collectChildNodes(nodeId);
+        const nodesToDelete = collectOwnedDescendants(this.nodes, this.edges, nodeId);
         nodesToDelete.push(nodeId);  // 加入自己
 
         const message = nodesToDelete.length > 1
-            ? `⚠️ 確定要刪除此節點嗎？\n\n將同時刪除 ${nodesToDelete.length} 個節點（包含展開的子節點）及相關連線。`
+            ? `⚠️ 確定要刪除此節點嗎？\n\n將同時刪除 ${nodesToDelete.length} 個節點（只屬於它的下游節點）及相關連線。`
             : '⚠️ 確定要刪除此節點嗎？\n\n相關連線也會一併刪除。';
 
         // 使用 Modal 確認
@@ -5145,27 +5153,6 @@ export class FlowDesigner {
             ? `已刪除 ${nodesToDelete.length} 個節點（包含展開的子節點）`
             : '節點已刪除';
         toast.success(message);
-    }
-
-    /**
-     * 遞歸收集所有子節點（從指定節點展開出來的節點）
-     */
-    collectChildNodes(nodeId, collected = []) {
-        // 找到所有從這個節點連出去的邊
-        const outgoingEdges = this.edges.filter(e => e.source === nodeId);
-
-        outgoingEdges.forEach(edge => {
-            const targetId = edge.target;
-
-            // 避免重複收集
-            if (!collected.includes(targetId)) {
-                collected.push(targetId);
-                // 遞歸收集該子節點的子節點
-                this.collectChildNodes(targetId, collected);
-            }
-        });
-
-        return collected;
     }
 
     /**

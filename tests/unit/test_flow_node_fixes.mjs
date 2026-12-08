@@ -91,11 +91,11 @@ describe('拖過的節點不蓋住連線', () => {
 });
 
 describe('整理版面', () => {
-    it('按鈕、右鍵選單都能開；整理前後各記一筆歷史（Ctrl+Z 一次還原）', () => {
+    it('按鈕、右鍵選單都能開；整理前記一筆歷史（Ctrl+Z 一次還原）', () => {
         const page = readFileSync(new URL('../../pages/flow_designer_full.html', import.meta.url), 'utf8');
         assert.match(page, /onclick="flowDesigner\.autoLayout\(\)"/);
         assert.match(fd, /_contextMenuItem\('bi-diagram-3', '#2980b9', '整理版面'\);\s*layoutItem\.onclick = \(\) => \{ menu\.remove\(\); this\.autoLayout\(\); \};/);
-        assert.match(fd, /autoLayout\(\) \{[\s\S]*?this\.pushHistory\(\);\s*for \(const n of this\.nodes\)[\s\S]*?this\.pushHistory\(\);/);
+        assert.match(fd, /autoLayout\(\) \{[\s\S]*?this\.pushHistory\(\);\s*for \(const n of this\.nodes\)/);
     });
     it('起點高度用紅點（outputDotPoint），尺寸除掉畫布縮放', () => {
         assert.match(fd, /this\.outputDotPoint\(src, el, e\.sourceHandle\)/);
