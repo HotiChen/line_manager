@@ -1,6 +1,7 @@
 // js/flow_designer.js
 // LINE Bot 視覺化流程設計器
 
+import { existingChoices, hasExistingSource, EXISTING_SOURCES } from './flow_add_menu.js';
 import { apiBase, liffId as configLiffId } from '../env/config.js';
 import { getUserId, setUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
@@ -942,55 +943,13 @@ export class FlowDesigner {
         viewDivider.className = 'context-menu-divider';
         menu.appendChild(viewDivider);
 
-        // 節點類別
-        const categories = {
-            trigger: '觸發器',
-            message: '訊息',
-            action: '動作',
-            end: '其他'
-        };
+        // 新增節點：點進去選類型；關鍵字、Richmenu、Flex、Imagemap 再選「新增空白」或現有的（Tim 2026-12-08）
+        const addEntry = this._contextMenuItem('bi-plus-circle', '#27ae60', '新增節點', true);
+        addEntry.onclick = () => this._renderAddMenuTypes(menu, canvasX, canvasY);
+        menu.appendChild(addEntry);
 
-        // 按類別組織選單項目
-        Object.entries(categories).forEach(([category, categoryLabel]) => {
-            // 添加類別標題
-            const header = document.createElement('div');
-            header.className = 'context-menu-header';
-            header.style.cssText = 'padding: 8px 16px; font-weight: bold; color: #666; font-size: 11px;';
-            header.textContent = categoryLabel;
-            menu.appendChild(header);
-
-            // 添加該類別的節點類型
-            Object.entries(NodeTypeConfig)
-                .filter(([_, config]) => config.category === category)
-                .forEach(([type, config]) => {
-                    const item = document.createElement('div');
-                    item.className = 'context-menu-item';
-                    item.innerHTML = `
-                        <i class="bi ${config.icon}" style="color: ${config.color}"></i>
-                        <span>${config.label}</span>
-                    `; // safe: config.icon, config.color, config.label are all from NodeTypeConfig constant
-                    item.onclick = () => {
-                        // ✅ 考慮縮放：將螢幕座標轉換為畫布座標
-                        const actualCanvasX = canvasX / this.canvasZoom;
-                        const actualCanvasY = canvasY / this.canvasZoom;
-
-                        // 使用畫布座標創建節點（節點會出現在點擊位置）
-                        this.addNode(type, {
-                            x: actualCanvasX - 100,  // 減去節點寬度的一半，讓節點置中
-                            y: actualCanvasY - 50
-                        });
-                        menu.remove();
-                    };
-                    menu.appendChild(item);
-                });
-
-            // 添加分隔線
-            if (category !== 'end') {
-                const divider = document.createElement('div');
-                divider.className = 'context-menu-divider';
-                menu.appendChild(divider);
-            }
-        });
+        // 選單裡面的點擊不要冒泡到 document（那會關掉選單）；要關的地方自己 menu.remove()
+        menu.addEventListener('click', (e) => e.stopPropagation());
 
         document.body.appendChild(menu);
 
@@ -998,6 +957,149 @@ export class FlowDesigner {
         setTimeout(() => {
             document.addEventListener('click', () => menu.remove(), { once: true });
         }, 0);
+    }
+
+    /** 右鍵選單的一列（圖示＋文字；more = 右邊有 › 表示還有下一層） */
+    _contextMenuItem(iconClass, color, text, more = false) {
+        const item = document.createElement('div');
+        item.className = 'context-menu-item';
+        const icon = document.createElement('i');
+        icon.className = `bi ${iconClass}`;
+        icon.style.color = color;
+        const label = document.createElement('span');
+        label.textContent = text;
+        item.append(icon, label);
+        if (more) {
+            const chevron = document.createElement('i');
+            chevron.className = 'bi bi-chevron-right';
+            chevron.style.marginLeft = 'auto';
+            chevron.style.color = '#999';
+            item.appendChild(chevron);
+        }
+        return item;
+    }
+
+    _contextMenuHeader(text) {
+        const header = document.createElement('div');
+        header.className = 'context-menu-header';
+        header.style.cssText = 'padding: 8px 16px; font-weight: bold; color: #666; font-size: 11px;';
+        header.textContent = text;
+        return header;
+    }
+
+    /** 換成下一層：清空選單，第一列是「‹ 返回」 */
+    _contextMenuPage(menu, onBack) {
+        menu.replaceChildren();
+        const back = this._contextMenuItem('bi-chevron-left', '#666', '返回');
+        back.onclick = onBack;
+        menu.appendChild(back);
+        const divider = document.createElement('div');
+        divider.className = 'context-menu-divider';
+        menu.appendChild(divider);
+    }
+
+    /** 右鍵點的位置（畫布座標，已考慮縮放；讓節點置中在點擊處） */
+    _contextMenuPosition(canvasX, canvasY) {
+        return { x: canvasX / this.canvasZoom - 100, y: canvasY / this.canvasZoom - 50 };
+    }
+
+    /** 第二層：節點類型 */
+    _renderAddMenuTypes(menu, canvasX, canvasY) {
+        this._contextMenuPage(menu, () => {
+            const rect = menu.getBoundingClientRect();
+            menu.remove();
+            this.showContextMenu(rect.left, rect.top);
+        });
+        const categories = { trigger: '觸發器', message: '訊息', action: '動作', end: '其他' };
+        Object.entries(categories).forEach(([category, categoryLabel], idx) => {
+            if (idx > 0) {
+                const divider = document.createElement('div');
+                divider.className = 'context-menu-divider';
+                menu.appendChild(divider);
+            }
+            menu.appendChild(this._contextMenuHeader(categoryLabel));
+            Object.entries(NodeTypeConfig)
+                .filter(([, config]) => config.category === category)
+                .forEach(([type, config]) => {
+                    const item = this._contextMenuItem(config.icon, config.color, config.label, hasExistingSource(type));
+                    item.onclick = () => {
+                        if (hasExistingSource(type)) {
+                            this._renderAddMenuExisting(menu, type, canvasX, canvasY);
+                            return;
+                        }
+                        this.addNode(type, this._contextMenuPosition(canvasX, canvasY));
+                        menu.remove();
+                    };
+                    menu.appendChild(item);
+                });
+        });
+    }
+
+    /** 第三層：新增空白，或選一個現有的（關鍵字、Richmenu、Flex、Imagemap） */
+    async _renderAddMenuExisting(menu, type, canvasX, canvasY) {
+        const config = NodeTypeConfig[type];
+        const source = EXISTING_SOURCES[type];
+        this._contextMenuPage(menu, () => this._renderAddMenuTypes(menu, canvasX, canvasY));
+        menu.appendChild(this._contextMenuHeader(config.label));
+
+        const blank = this._contextMenuItem('bi-plus-lg', '#27ae60', `新增空白的${config.label}`);
+        blank.onclick = () => {
+            const node = this.addNode(type, this._contextMenuPosition(canvasX, canvasY));
+            menu.remove();
+            if (node) this.selectNode?.(node.id);
+        };
+        menu.appendChild(blank);
+
+        const divider = document.createElement('div');
+        divider.className = 'context-menu-divider';
+        menu.appendChild(divider);
+        menu.appendChild(this._contextMenuHeader('選現有的'));
+
+        const search = document.createElement('input');
+        search.type = 'search';
+        search.className = 'form-control form-control-sm';
+        search.placeholder = '搜尋名稱…';
+        search.style.cssText = 'margin: 4px 12px 6px; width: calc(100% - 24px);';
+        menu.appendChild(search);
+
+        const list = document.createElement('div');
+        list.className = 'context-menu-existing-list';
+        list.style.cssText = 'max-height: 320px; overflow-y: auto;';
+        menu.appendChild(list);
+
+        const note = (text) => {
+            const p = document.createElement('div');
+            p.style.cssText = 'padding: 6px 16px; color: #999; font-size: 12px;';
+            p.textContent = text;
+            list.replaceChildren(p);
+        };
+
+        const render = () => {
+            const choices = existingChoices(type, dataLoader.cache, search.value);
+            if (choices.length === 0) {
+                note(search.value ? '找不到符合的項目' : `這個帳號還沒有${config.label}`);
+                return;
+            }
+            list.replaceChildren();
+            for (const choice of choices) {
+                const item = this._contextMenuItem(config.icon, config.color, choice.label);
+                item.title = choice.label;
+                item.onclick = async () => {
+                    menu.remove();
+                    const node = this.addNode(type, this._contextMenuPosition(canvasX, canvasY), true);
+                    if (node) await this[source.select](node.id, choice.value);
+                };
+                list.appendChild(item);
+            }
+        };
+
+        search.addEventListener('input', render);
+        if (!Array.isArray(dataLoader.cache[source.cacheKey])) {
+            note('載入中…');
+            try { await dataLoader[source.loader](); } catch { /* 載入函式自己會提示 */ }
+        }
+        if (menu.isConnected) render();
+        search.focus();
     }
 
     findOpenPosition(baseX, baseY) {
@@ -3505,9 +3607,9 @@ export class FlowDesigner {
     /**
      * 選擇 Richmenu
      */
-    async selectRichmenu(nodeId) {
-        const selectElement = document.getElementById('resource-select-richmenu');
-        const richMenuId = selectElement.value;
+    async selectRichmenu(nodeId, value) {
+        // value：右鍵「新增節點 → 選現有的」直接傳入；屬性面板則讀下拉選單
+        const richMenuId = value ?? document.getElementById('resource-select-richmenu')?.value;
 
         if (!richMenuId) {
             toast.warning('請先選擇一個 Richmenu');
@@ -3995,9 +4097,8 @@ export class FlowDesigner {
     /**
      * 選擇 Flex Message
      */
-    async selectFlex(nodeId) {
-        const selectElement = document.getElementById('resource-select-flex');
-        const flexId = selectElement.value;
+    async selectFlex(nodeId, value) {
+        const flexId = value ?? document.getElementById('resource-select-flex')?.value;
 
         if (!flexId) {
             toast.warning('請先選擇一個 Flex Message');
@@ -4041,9 +4142,8 @@ export class FlowDesigner {
     /**
      * 選擇 Keyword
      */
-    async selectKeyword(nodeId) {
-        const selectElement = document.getElementById('resource-select-keyword');
-        const keyword = selectElement.value;
+    async selectKeyword(nodeId, value) {
+        const keyword = value ?? document.getElementById('resource-select-keyword')?.value;
 
         if (!keyword) {
             toast.warning('請先選擇一個關鍵字');
@@ -4258,9 +4358,9 @@ export class FlowDesigner {
     /**
      * 選擇 Imagemap
      */
-    async selectImagemap(nodeId) {
-        // 嘗試多種方式找到選擇器
-        let selectElement = document.getElementById('resource-select-imagemap');
+    async selectImagemap(nodeId, value) {
+        // 嘗試多種方式找到選擇器（value 直接傳入時不需要）
+        let selectElement = value !== undefined ? { value } : document.getElementById('resource-select-imagemap');
 
         // 如果找不到，嘗試在屬性面板中查找
         if (!selectElement) {
