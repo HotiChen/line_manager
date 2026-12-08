@@ -3,6 +3,7 @@ body {
 }
 
 .uploaded-image-container {
+  position: relative; /* #mouse-coords 以這裡為基準 */
   text-align: center;
 }
 

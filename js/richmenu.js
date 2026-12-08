@@ -496,8 +496,10 @@ canvas.addEventListener('mousemove', (e) => {
   const mousePos = getMousePos(e);
 
   mouseCoordsEl.style.display = "block";
-  mouseCoordsEl.style.left = (e.clientX + 10) + "px";
-  mouseCoordsEl.style.top = (e.clientY + 10) + "px";
+  // 小標是 absolute，基準是圖片外框（嵌在 Flow 視窗裡時，外框離視窗左上角很遠）
+  const box = mouseCoordsEl.parentElement.getBoundingClientRect();
+  mouseCoordsEl.style.left = (e.clientX - box.left + 10) + "px";
+  mouseCoordsEl.style.top = (e.clientY - box.top + 10) + "px";
   mouseCoordsEl.textContent = `(${Math.round(mousePos.x)}, ${Math.round(mousePos.y)})`;
 
   if (!isMouseInsideCanvas(mousePos)) return;
