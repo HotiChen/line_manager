@@ -106,3 +106,56 @@ describe('centerOn', () => {
         assert.deepEqual(centerOn({}, {}, 1, 1), {});
     });
 });
+
+describe('Flex 的按鈕節點排在自己那張 bubble 底下', () => {
+    const fe = (target, srcBubble, colX, srcOffsetY = 100) => ({ source: 'f', target, srcBubble, colX, srcOffsetY, srcOffsetX: colX + 200 });
+    const base = () => ({
+        nodes: [n('f', 'message_flex'), n('a'), n('b'), n('c')],
+        edges: [fe('a', 0, 0), fe('b', 1, 280), fe('c', 1, 280, 140)],
+        sizes: { f: S(560, 300), a: S(200, 90), b: S(200, 90), c: S(200, 90) },
+    });
+    it('在 Flex 下方，x 對齊各自的 bubble', () => {
+        const { nodes, edges, sizes } = base();
+        const p = layoutFlow(nodes, edges, sizes);
+        for (const id of ['a', 'b', 'c']) assert.ok(p[id].y >= p.f.y + 300, id);
+        assert.equal(p.a.x, p.f.x);
+        assert.equal(p.b.x, p.f.x + 280);
+        assert.equal(p.c.x, p.b.x);          // 同一張 bubble 的疊在一起
+        assert.ok(p.c.y >= p.b.y + 90);
+    });
+    it('bubble 太窄放不下節點時，往右推不重疊', () => {
+        const { nodes, edges, sizes } = base();
+        edges[1].colX = 100; edges[2].colX = 100;
+        const p = layoutFlow(nodes, edges, sizes);
+        assert.ok(p.b.x >= p.a.x + 200);
+    });
+    it('不再排到 Flex 右邊的欄', () => {
+        const { nodes, edges, sizes } = base();
+        const p = layoutFlow(nodes, edges, sizes);
+        assert.ok(p.b.x < p.f.x + 560 + 140);
+    });
+    it('同一欄下一個節點不會壓到 Flex 底下的那一塊', () => {
+        const { nodes, edges, sizes } = base();
+        nodes.push(n('r', 'keyword')); sizes.r = S(200, 80);
+        const p = layoutFlow(nodes, edges, sizes);
+        const blockBottom = Math.max(p.a.y, p.b.y, p.c.y) + 90;
+        assert.ok(p.r.y >= blockBottom || p.r.x >= p.f.x + 560, `r.y=${p.r.y} bottom=${blockBottom}`);
+    });
+    it('底下節點再往下連的，排在整塊右邊', () => {
+        const { nodes, edges, sizes } = base();
+        nodes.push(n('d')); sizes.d = S(200, 80);
+        edges.push({ source: 'a', target: 'd', srcOffsetY: 40 });
+        const p = layoutFlow(nodes, edges, sizes);
+        assert.ok(p.d.x >= p.f.x + 560 + 140 - 1 || p.d.x >= p.b.x + 200);
+    });
+    it('Richmenu 連出去的不受影響（沒有 srcBubble）', () => {
+        const p = layoutFlow([n('m', 'richmenu'), n('a')], [e('m', 'a', 20)], { m: S(300, 200), a: S(200, 80) });
+        assert.equal(p.a.x, p.m.x + 300 + 140);
+    });
+    it('被兩個以上的節點連進來的不算「自己的」，照一般分層', () => {
+        const nodes = [n('f', 'message_flex'), n('k', 'keyword'), n('a')];
+        const edges = [{ source: 'f', target: 'a', srcBubble: 0, colX: 0, srcOffsetY: 50 }, { source: 'k', target: 'a', srcOffsetY: 10 }];
+        const p = layoutFlow(nodes, edges, { f: S(300, 200), k: S(200, 80), a: S(200, 80) });
+        assert.ok(p.a.x > p.f.x);
+    });
+});

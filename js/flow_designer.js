@@ -10,7 +10,7 @@ import { getUserId, setUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
 import { showLoader, hideLoader } from './shared/loader.js';
 import { extractFlexButtons } from '../helper/flex_buttons.js';
-import { layoutFlow, centerOn } from '../helper/flow_layout.js';
+import { layoutFlow, centerOn, placeUnderBubbles } from '../helper/flow_layout.js';
 import { collectOwnedDescendants } from '../helper/flow_delete.js';
 import { uniqueKeyword, findKeywordByText, keywordFromPostback } from '../helper/flow_keyword.js';
 import { dataLoader } from './flow_designer_data_loader.js';
@@ -4169,10 +4169,24 @@ export class FlowDesigner {
 
         showLoader(`展開 ${flexNode.data.buttons.length} 個按鈕...`);
         try {
-            const baseX = flexNode.position.x + 400;
-            const startY = flexNode.position.y - 100;
+            // 每個按鈕的節點排在「自己那張 bubble 的正下方」（同一張的疊起來），不是全部堆在右邊
+            const flexEl = document.getElementById(flexNode.id);
+            const zoom = this.canvasZoom || 1;
+            const fRect = flexEl ? flexEl.getBoundingClientRect() : null;
+            const EST = { w: 240, h: 110 }; // 子節點還沒畫出來，先用估的；之後按「整理版面」會用實際尺寸
+            const items = [];
+            flexNode.data.buttons.forEach((b, idx) => {
+                if (!b.action || b.action.type === 'none') return;
+                const info = flexEl ? this.flexBubbleInfo(flexNode, flexEl, `button_${idx}`) : null;
+                items.push({ id: String(idx), bubble: info ? info.srcBubble : (b.bubble || 0), colX: info ? info.colX : 0, offY: idx, ...EST });
+            });
+            const placed = placeUnderBubbles(
+                flexNode.position,
+                { w: fRect ? fRect.width / zoom : 300, h: fRect ? fRect.height / zoom : 300 },
+                items,
+            ).pos;
             const verticalGap = 120;
-            let currentY = startY;
+            let currentY = flexNode.position.y - 100;
 
             for (let i = 0; i < flexNode.data.buttons.length; i++) {
                 const button = flexNode.data.buttons[i];
@@ -4183,7 +4197,7 @@ export class FlowDesigner {
                     continue;
                 }
 
-                const position = { x: baseX, y: currentY };
+                const position = placed[String(i)] || { x: flexNode.position.x + 400, y: currentY };
                 let newNode = null;
 
                 await new Promise(resolve => setTimeout(resolve, 5));
@@ -4969,8 +4983,21 @@ export class FlowDesigner {
     }
 
     /**
-     * 適應螢幕（顯示所有節點）
+     * Flex 節點的某顆按鈕：在第幾張 bubble、那張 bubble 左緣離節點左緣多少（畫布座標）。
+     * 不是 Flex、或找不到畫面上的按鈕就回 null。
      */
+    flexBubbleInfo(node, element, handle) {
+        if (node.type !== NodeTypes.MESSAGE_FLEX || !/^button_\d+$/.test(String(handle || ''))) return null;
+        const idx = Number(String(handle).slice(7));
+        const btn = node.data?.buttons?.[idx];
+        if (!btn || !Number.isInteger(btn.bubble)) return null;
+        const dot = element.querySelector(`[data-output="${handle}"]`);
+        const item = dot && dot.closest('.lyItem');
+        const zoom = this.canvasZoom || 1;
+        const colX = item ? (item.getBoundingClientRect().left - element.getBoundingClientRect().left) / zoom : 0;
+        return { srcBubble: btn.bubble, colX: Math.max(0, Math.round(colX)) };
+    }
+
     /**
      * 整理版面：一層一欄由左到右，節點對齊自己的連出點，同欄照連出點高度排，連線大多不交叉（helper/flow_layout.js）。
      * 會改所有節點的位置，所以先記一筆歷史，Ctrl+Z 可以還原。
@@ -4992,7 +5019,8 @@ export class FlowDesigner {
             const src = this.nodes.find(n => n.id === e.source);
             const el = document.getElementById(e.source);
             const dot = src && el ? this.outputDotPoint(src, el, e.sourceHandle) : null;
-            return { source: e.source, target: e.target, srcOffsetY: dot ? dot.y - (src.position?.y ?? 0) : undefined, srcOffsetX: dot ? dot.x - (src.position?.x ?? 0) : undefined };
+            const fx = src && el ? this.flexBubbleInfo(src, el, e.sourceHandle) : null;
+            return { source: e.source, target: e.target, srcOffsetY: dot ? dot.y - (src.position?.y ?? 0) : undefined, srcOffsetX: dot ? dot.x - (src.position?.x ?? 0) : undefined, ...(fx || {}) };
         });
         // 排好的整批放在整張畫布的正中央（畫布 5000×5000，中心 2500），上下左右都有空間可以移動
         const half = (parseFloat(this.canvasContent.style.width) || 5000) / 2;
@@ -5013,6 +5041,7 @@ export class FlowDesigner {
         toast.success('已整理版面。不滿意按 Ctrl+Z；要移動一批節點：按住 Alt（Mac 是 Option）在空白處拖曳框選，再拖其中一個');
     }
 
+    /** 適應螢幕（顯示所有節點） */
     fitScreen() {
         if (this.nodes.length === 0) {
             toast.warning('沒有節點可顯示');

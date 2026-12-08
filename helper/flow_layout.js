@@ -14,9 +14,42 @@ const ROW_GAP = 28;
 const ROOT_GAP = 60;
 const ORIGIN = { x: 0, y: 0 }; // 內容從畫布左上角開始（整理後畫面也對齊左上角）
 
+const UNDER_GAP = 50;   // Flex 底下那塊離 Flex 的距離
+const UNDER_ROW = 20;   // 同一張 bubble 底下，節點上下的間距
+const UNDER_COL = 16;   // 相鄰 bubble 的節點左右最少間距
+
+/**
+ * Flex 連出去的節點：排在自己那張 bubble 的正下方（同一張的疊起來）。
+ * items: {id, bubble, colX（bubble 左緣離 Flex 左緣）, offY（排序用）, w, h}
+ * @returns {{pos: Record<string,{x:number,y:number}>, width:number, height:number}} width／height 是整塊（含 Flex 本身寬度以外的延伸、Flex 底下的高度）
+ */
+export function placeUnderBubbles(parent, parentSize, items) {
+    const groups = new Map();
+    for (const it of items) {
+        if (!groups.has(it.bubble)) groups.set(it.bubble, []);
+        groups.get(it.bubble).push(it);
+    }
+    const pos = {};
+    const top = parent.y + parentSize.h + UNDER_GAP;
+    let prevRight = -Infinity, maxRight = parent.x + parentSize.w, maxBottom = top;
+    for (const b of [...groups.keys()].sort((a, c) => a - c)) {
+        const g = groups.get(b).sort((a, c) => (a.offY ?? 0) - (c.offY ?? 0));
+        const x = Math.round(Math.max(parent.x + (g[0].colX || 0), prevRight + UNDER_COL));
+        let y = top;
+        for (const it of g) {
+            pos[it.id] = { x, y: Math.round(y) };
+            y += it.h + UNDER_ROW;
+            maxBottom = Math.max(maxBottom, y - UNDER_ROW);
+        }
+        prevRight = x + Math.max(...g.map(it => it.w));
+        maxRight = Math.max(maxRight, prevRight);
+    }
+    return { pos, width: maxRight - parent.x, height: maxBottom - (parent.y + parentSize.h) };
+}
+
 /**
  * @param {{id:string, type?:string}[]} nodes
- * @param {{source:string, target:string, srcOffsetY?:number, srcOffsetX?:number}[]} edges  srcOffsetY／X = 線的起點離來源節點上緣／左緣多少
+ * @param {{source:string, target:string, srcOffsetY?:number, srcOffsetX?:number, srcBubble?:number, colX?:number}[]} edges  srcOffsetY／X = 線的起點離來源節點上緣／左緣多少；srcBubble／colX = Flex 按鈕在第幾張 bubble、那張 bubble 左緣離節點左緣多少
  * @param {Record<string,{w:number,h:number}>} sizes  節點在畫布上的尺寸
  * @returns {Record<string,{x:number,y:number}>}
  */
@@ -69,10 +102,24 @@ export function layoutFlow(nodes, edges, sizes) {
     const layers = [];
     for (const id of ids) (layers[layer.get(id)] = layers[layer.get(id)] || []).push(id);
 
+    // Flex 連出去、而且只被它連進來的節點：排在自己那張 bubble 底下（不進右邊的欄）
+    const attachedEdge = new Map();
+    for (const id of ids) {
+        const ins = inc.get(id);
+        if (ins.length !== 1 || typeOf.get(id) === 'richmenu') continue;
+        const e0 = ins[0];
+        if (typeOf.get(e0.source) === 'message_flex' && Number.isInteger(e0.srcBubble)) attachedEdge.set(id, e0);
+    }
+    const attachedOf = (flexId) => [...attachedEdge.entries()].filter(([, e0]) => e0.source === flexId).map(([id, e0]) => ({
+        id, bubble: e0.srcBubble, colX: e0.colX || 0, offY: e0.srcOffsetY, w: size(id).w, h: size(id).h,
+    }));
+
     const pos = {};
+    const blockW = new Map();
     let x = ORIGIN.x;
-    layers.forEach((col, li) => {
-        if (!col || !col.length) return;
+    layers.forEach((col0, li) => {
+        const col = (col0 || []).filter(id => !attachedEdge.has(id));
+        if (!col.length) return;
         // 想放的高度：對齊連進來那些線的起點（多條取平均），沒有連進來的先照原順序
         const want = new Map();
         const wantX = new Map();
@@ -100,9 +147,17 @@ export function layoutFlow(nodes, edges, sizes) {
             const w = want.get(id);
             const y = Math.max(w === null ? bottom + gap : w, bottom + gap, ORIGIN.y);
             pos[id] = { x, y: Math.round(y) };
-            bottom = y + size(id).h;
+            const under = attachedOf(id);
+            if (under.length) {
+                const blk = placeUnderBubbles(pos[id], size(id), under);
+                Object.assign(pos, blk.pos);
+                blockW.set(id, blk.width);
+                bottom = y + size(id).h + blk.height;
+            } else {
+                bottom = y + size(id).h;
+            }
         }
-        x += Math.max(...col.map(id => size(id).w)) + COL_GAP;
+        x += Math.max(...col.map(id => Math.max(size(id).w, blockW.get(id) || 0))) + COL_GAP;
     });
     return pos;
 }
