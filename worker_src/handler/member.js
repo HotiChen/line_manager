@@ -5,6 +5,7 @@ import { syncMemberRichMenu } from "../lib/segmented_richmenu_logic.js";
 import { openBotStore } from "../lib/bot_store.js";
 import { withPermission } from "../middleware/permission.js";
 import { handleSeedDemoMembers, handleClearDemoMembers } from "./member_demo.js";
+import { handleUnlinkMemberRichMenu } from "./member_richmenu.js";
 
 /**
  * handleSaveMember
@@ -212,6 +213,10 @@ export function route(request, env, ownerId, pathname, url) {
     return withPermission(handler, "owner")(request, env, ownerId);
   }
 
+  if (pathname === "/member/richmenu/unlink") {
+    if (request.method !== "POST") return jsonResponse({ success: false, error: "Method not allowed" }, 405);
+    return handleUnlinkMemberRichMenu(request, env, ownerId);
+  }
   if (pathname === "/member/save") return handleSaveMember(request, env, ownerId);
   if (pathname === "/member/list") return handleListMembers(env, ownerId);
   if (pathname === "/member/delete") return handleDeleteMember(request, env, ownerId);

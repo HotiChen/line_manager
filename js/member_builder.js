@@ -194,6 +194,15 @@ function renderMemberTable() {
     delBtn.onclick = () => window.deleteMember(m.memberId);
     tdActions.appendChild(editBtn);
     tdActions.appendChild(delBtn);
+    // 只有真的 LINE 好友才有個人選單可解除（測試會員的 id 不是 U + 32 碼）
+    if (/^U[0-9a-f]{32}$/.test(m.memberId || '')) {
+      const unlinkBtn = document.createElement('button');
+      unlinkBtn.className = 'btn btn-sm btn-outline-secondary';
+      unlinkBtn.textContent = '解除個人選單';
+      unlinkBtn.title = '讓這位好友回到預設選單（按過切換按鈕的人會被綁住，換預設也看不到）';
+      unlinkBtn.onclick = () => window.unlinkMemberRichMenu(m.memberId);
+      tdActions.appendChild(unlinkBtn);
+    }
     tr.appendChild(tdActions);
 
     tbody.appendChild(tr);
@@ -386,6 +395,32 @@ window.saveMember = async function () {
     toast.error('儲存失敗');
   } finally {
     LoadingManager.hide('save-member');
+  }
+};
+
+/**
+ * 解除這位好友的個人選單，讓他回到預設選單
+ */
+window.unlinkMemberRichMenu = async function (memberId) {
+  const member = members.find(m => m.memberId === memberId);
+  const name = member ? (member.name || member.lineName || memberId) : memberId;
+  const confirmed = await confirmInfo(
+    `解除「${name}」的個人選單？\n他會改看預設選單（要把 LINE 聊天室關掉再打開才會更新）。`,
+    '解除個人選單'
+  );
+  if (!confirmed) return;
+  try {
+    const res = await api.post('/member/richmenu/unlink', { memberId }, { rawResponse: true });
+    const result = await res.json().catch(() => null);
+    if (res.ok && result && result.success) {
+      if (result.willRelink) toast.warning('已解除，但他符合分眾規則，下次互動會再被綁回規則指定的選單');
+      else toast.success('已解除，他現在看的是預設選單');
+    } else {
+      toast.error((result && result.message) || `解除失敗（${res.status}）`);
+    }
+  } catch (error) {
+    console.error('解除個人選單失敗:', error);
+    toast.error('解除失敗');
   }
 };
 
