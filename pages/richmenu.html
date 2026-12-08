@@ -39,6 +39,9 @@
         <button id="update-all-richmenus" class="btn btn-success">
           <i class="bi bi-cloud-upload"></i> 同步至 LINE
         </button>
+        <button id="batch-replace-btn" class="btn btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#batch-replace-modal">
+          <i class="bi bi-arrow-left-right"></i> 批次換選單
+        </button>
       </div>
     </div>
 
@@ -175,6 +178,37 @@
   </div>
 
   <!-- 新增 Richmenu Modal -->
+  <!-- 批次換選單：綁在舊選單的人一次改綁到新選單（js/richmenu_batch.js） -->
+  <div id="batch-replace-modal" class="modal fade" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title">批次換選單</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <p class="small text-muted">
+            把「被綁在舊選單」的每一位好友一次改到新選單（例如按過切換按鈕、或被分眾規則套過的人）。
+            舊選單不會被刪；分眾規則裡指舊選單的也會一起改指新選單。看預設選單的人不受影響，預設要另外設。
+            只有擁有者能用。這是已經同步到 LINE 的選單才能選。
+          </p>
+          <div class="mb-3">
+            <label for="batch-from" class="form-label">從（舊選單）</label>
+            <select id="batch-from" class="form-select"></select>
+          </div>
+          <div class="mb-3">
+            <label for="batch-to" class="form-label">換到（新選單）</label>
+            <select id="batch-to" class="form-select"></select>
+          </div>
+          <div id="batch-status" class="small"></div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-primary" id="batch-replace-submit">開始換</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="new-richmenu-modal" class="modal fade" tabindex="-1" aria-labelledby="newRichmenuLabel" aria-hidden="true">
     <div class="modal-dialog modal-lg">
       <div class="modal-content">

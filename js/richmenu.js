@@ -1,5 +1,6 @@
 
 
+import { initRichmenuBatch } from "./richmenu_batch.js";
 import { showLoader, hideLoader, LoadingManager } from './shared/loader.js';
 import { setInnerHTML } from "../helper/security.js";
 import { processImageFor } from './image.helper.js';
@@ -1762,6 +1763,7 @@ export async function pageInit(pageData) {
   const userId = getUserId();
 
   setupLayoutPresetBar();
+  initRichmenuBatch();
 
   // Directly fetch the rich menu list as the project is now set globally.
   loadRichMenuCatalog().then(() => updateAreasTable());

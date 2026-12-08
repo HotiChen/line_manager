@@ -1,6 +1,7 @@
 import { jsonResponse, getCorsHeaders } from "../lib/utils.js";
 import { openBotStore } from "../lib/bot_store.js";
 import { getAccessTokenForProject, getCurrentAccessToken } from "../lib/token_store.js";
+import { handleBatchReplace, handleBatchProgress } from "./richmenu_batch.js";
 
 // LINE 的硬上限。超過這些值 LINE 會回 400，與其浪費一次往返不如先擋。
 const CHAT_BAR_TEXT_MAX = 14;
@@ -690,6 +691,8 @@ export function route(request, env, userId, pathname) {
   if (matchedMeta) return handleGetRichMenuMetadata(env, userId, matchedMeta[1]);
 
   if (pathname === "/richmenu/sync") return handleSyncRichmenus(request, env, userId);
+  if (pathname === "/richmenu/batch-replace" && request.method === "POST") return handleBatchReplace(request, env, userId);
+  if (pathname === "/richmenu/batch-progress" && request.method === "GET") return handleBatchProgress(request, env, userId);
 
   return jsonResponse({ success: false, error: "Invalid richmenu route" }, 404);
 }
