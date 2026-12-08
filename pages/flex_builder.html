@@ -157,12 +157,12 @@
 <body>
   <div class="container-fluid py-4">
     <!-- 標題列 -->
-    <div class="d-flex justify-content-between align-items-center mb-4">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
       <div>
         <h4 class="mb-1"><i class="bi bi-chat-square-text text-primary"></i> Flex Message 編輯</h4>
         <p class="text-muted mb-0">新增、管理與設定您的 Flex Message</p>
       </div>
-      <div class="d-flex gap-2">
+      <div class="d-flex flex-wrap gap-2 text-nowrap">
         <button id="new-flex-btn" class="btn btn-primary">
           <i class="bi bi-plus-lg"></i> 新增 Flex
         </button>
@@ -223,6 +223,8 @@
           <button id="update-list-btn" class="btn btn-sm btn-success">💾 儲存修改</button>
           <button id="json-io-btn" class="btn btn-sm btn-outline-info">🔄 JSON</button>
         </div>
+        <!-- 會被 LINE 退回的地方（helper/flex_validate.js）；有錯不能儲存 -->
+        <div id="fe-check" class="fe-check mt-2" aria-live="polite"></div>
       </div>
       <div class="col-xl-4 col-lg-4 mb-3">
         <div class="fe-side">

@@ -59,7 +59,18 @@
 
 /* 元件樹（第 2 步） */
 .fe-tree { max-height: 32vh; overflow-y: auto; position: relative; border: 1px solid #e5e7eb; border-radius: 6px; }
-.fe-tree-row { font-size: 12.5px; border: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fe-tree-row { flex-shrink: 0; font-size: 12.5px; border: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fe-tree-add { width: auto; min-width: 7.5em; }
 #fe-panel { max-height: calc(100vh - 32vh - 190px); }
 @media (max-width: 991.98px) { .fe-side { position: static; } #fe-panel { max-height: none; } }
+
+/* 檢查清單（第 3 步） */
+.fe-check { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 6px 10px; }
+.fe-check:empty { display: none; }
+.fe-check .btn-link { text-decoration: none; font-size: 12.5px; }
+
+/* 手機：預覽不要太高、工具列換行 */
+@media (max-width: 575.98px) {
+  .fe-preview { min-height: 280px; padding: 10px 8px; }
+  .fe-tree { max-height: 40vh; }
+}

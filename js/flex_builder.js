@@ -189,8 +189,9 @@ import { renderPropertyPanel } from "./flex_editor_panel.js";
 import { getAt, parsePath, bubbleOf } from "../helper/flex_path.js";
 import { renderStructure } from "./flex_editor_tree.js";
 import {
-  createHistory, insertComponent, moveAt, duplicateAt, removeAt, addSection,
+  createHistory, insertComponent, moveAt, duplicateAt, removeAt, addSection, MAX_BUBBLES,
 } from "../helper/flex_ops.js";
+import { flexProblems } from "../helper/flex_validate.js";
 import { apiBase, debug, getUserId, setUserId } from "../helper/state.js";
 import { api } from "../helper/api.client.js";
 import {
@@ -241,8 +242,52 @@ function renderPreview() {
   editHistory.record(JSON.stringify(flexJson), pendingGroup);
   pendingGroup = null;
   renderTree();
+  renderCheck();
   updateBubbleCount();
   checkUnsavedChanges();
+}
+
+/** 預覽下方：會被 LINE 退回的地方（helper/flex_validate.js），點一筆就選到那個元件 */
+function renderCheck() {
+  const box = document.getElementById('fe-check');
+  if (!box) return;
+  box.replaceChildren();
+  const isEmpty = !flexJson || !flexJson.type || (flexJson.type === 'carousel' && !(flexJson.contents || []).length);
+  if (isEmpty) return;
+  const { errors, warnings } = flexProblems(flexJson);
+  const head = document.createElement('div');
+  head.className = `small fw-bold ${errors.length ? 'text-danger' : warnings.length ? 'text-warning' : 'text-success'}`;
+  head.dataset.checkSummary = errors.length ? 'error' : warnings.length ? 'warning' : 'ok';
+  head.textContent = errors.length
+    ? `⛔ 有 ${errors.length} 個地方 LINE 會退回，改好才能儲存`
+    : warnings.length ? `⚠️ ${warnings.length} 個提醒` : '✅ 檢查通過';
+  box.appendChild(head);
+  const list = document.createElement('ul');
+  list.className = 'list-unstyled small mb-0 mt-1';
+  for (const [items, cls] of [[errors, 'text-danger'], [warnings, 'text-warning-emphasis']]) {
+    for (const p of items.slice(0, 20)) {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `btn btn-link btn-sm p-0 text-start ${cls}`;
+      b.dataset.checkPath = p.path.join('.');
+      b.textContent = p.label ? `${p.label}：${p.message}` : p.message;
+      b.addEventListener('click', () => selectPath(p.path));
+      li.appendChild(b);
+      list.appendChild(li);
+    }
+  }
+  if (list.children.length) box.appendChild(list);
+}
+
+/** 存檔前：有 LINE 一定會退回的錯就擋下來，指出第一個 */
+function passesCheck(root) {
+  const { errors } = flexProblems(root);
+  if (!errors.length) return true;
+  showNotification(`還有 ${errors.length} 個地方要改（${errors[0].label ? errors[0].label + '：' : ''}${errors[0].message}）`, 'error');
+  if (errors[0].path.length) selectPath(errors[0].path);
+  document.getElementById('fe-check')?.scrollIntoView?.({ block: 'nearest' });
+  return false;
 }
 
 // 復原／重做（helper/flex_ops.js createHistory）。換一份 Flex 時重來。
@@ -318,7 +363,10 @@ function selectPath(path) {
   selectedPath = path && isComponentAt(flexJson, path) ? path : null;
   const host = document.getElementById('fe-preview');
   const canvas = host && host.querySelector('.fe-canvas');
-  if (canvas) markSelected(canvas, selectedPath);
+  if (canvas) {
+    const el = markSelected(canvas, selectedPath);
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
   renderPanel();
   renderTree();
 }
@@ -538,6 +586,7 @@ export async function pageInit(pageData) {
         showNotification("請為此 Flex Message 命名", "error");
         return;
       }
+      if (!passesCheck(flexJson)) return;
 
       if (currentFlex) {
         // Update existing item
@@ -628,6 +677,13 @@ export async function pageInit(pageData) {
         // By no longer deleting the ID, the locally generated ID becomes permanent.
         return itemToSend;
       });
+      const changedIds = new Set(allFlexMessages.filter(i => !i.isDeleted && (i.isNew || i.isUpdated)).map(i => i.id));
+      const broken = payload.filter(item => flexProblems(item.contents).errors.length > 0);
+      const brokenChanged = broken.filter(item => changedIds.has(item.id));
+      if (brokenChanged.length) {
+        showNotification(`「${brokenChanged.map(i => i.title || i.name).join('」「')}」還有 LINE 會退回的地方，先改好再同步`, 'error');
+        return;
+      }
 
 
       await withButtonLoading(syncFlexBtn, async () => {
@@ -990,10 +1046,15 @@ export async function pageInit(pageData) {
         if (!flexJson || !Array.isArray(flexJson.contents)) {
           flexJson = { type: "carousel", contents: [] };
         }
-        flexJson.contents.push(selectedTemplate);
+        if (flexJson.contents.length >= MAX_BUBBLES) {
+          showNotification(`一則 carousel 最多 ${MAX_BUBBLES} 張 bubble`, "warning");
+          return;
+        }
+        flexJson.contents.push(JSON.parse(JSON.stringify(selectedTemplate)));
 
         // Re-render the main preview
         renderPreview();
+        selectPath(['contents', flexJson.contents.length - 1]);
 
         // Close the modal
         const templateModal = bootstrap.Modal.getInstance(document.getElementById("templateModal"));
