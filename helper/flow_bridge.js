@@ -292,7 +292,14 @@ function nodeMatchesAction(node, action) {
   const d = node.data || {};
   switch (action.type) {
     case 'uri': return node.type === 'url' && d.url === action.uri;
-    case 'postback': return node.type === 'postback' && !d.isMenuSwitch && d.data === action.data;
+    case 'postback': {
+      if (node.type === 'keyword') { // lm:reply?key=X 展開成關鍵字節點時，沒改接就算同一個
+        const m = /^lm:reply\?key=(.+)$/.exec(String(action.data || ''));
+        let key = null; try { key = m ? decodeURIComponent(m[1]) : null; } catch { key = null; }
+        return !!key && String(d.keyword || '').split(/[,，、]/).map(x => x.trim()).includes(key);
+      }
+      return node.type === 'postback' && !d.isMenuSwitch && d.data === action.data;
+    }
     case 'richmenuswitch':
       if (node.type === 'richmenu') return (!!d.alias && d.alias === action.richMenuAliasId) || (!!d.richmenuId && d.richmenuId === action.richMenuAliasId);
       return node.type === 'postback' && d.isMenuSwitch === true && d.targetRichmenuId === action.richMenuAliasId;

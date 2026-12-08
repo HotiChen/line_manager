@@ -12,7 +12,7 @@ import { showLoader, hideLoader } from './shared/loader.js';
 import { extractFlexButtons } from '../helper/flex_buttons.js';
 import { layoutFlow, centerOn } from '../helper/flow_layout.js';
 import { collectOwnedDescendants } from '../helper/flow_delete.js';
-import { uniqueKeyword } from '../helper/flow_keyword.js';
+import { uniqueKeyword, findKeywordByText, keywordFromPostback } from '../helper/flow_keyword.js';
 import { dataLoader } from './flow_designer_data_loader.js';
 import FlowNodeAdapter from './flow_node_adapter.js';
 import { ApiClient as api } from '../helper/api.client.js';
@@ -3853,28 +3853,27 @@ export class FlowDesigner {
      */
     async matchKeyword(text) {
         if (!text) return null;
-
         const keywords = await this.loadKeywordList();
-        if (!keywords || keywords.length === 0) return null;
+        return findKeywordByText(text, keywords);
+    }
 
-        // 尋找匹配的 keyword
-        const matched = keywords.find(kw => {
-            if (kw.matchType === 'exact') {
-                return kw.keyword === text;
-            } else if (kw.matchType === 'contains') {
-                return text.includes(kw.keyword);
-            } else if (kw.matchType === 'regex') {
-                try {
-                    const regex = new RegExp(kw.keyword);
-                    return regex.test(text);
-                } catch (e) {
-                    return false;
-                }
-            }
-            return false;
-        });
+    /** 按鈕的 postback 是 lm:reply?key=X（寫回後的樣子）→ 對應的關鍵字，找不到回 null */
+    async matchKeywordPostback(data) {
+        if (!/^lm:reply\?key=/.test(String(data || ''))) return null;
+        return keywordFromPostback(data, await this.loadKeywordList());
+    }
 
-        return matched || null;
+    /** 展開時為「對應到關鍵字」的按鈕畫關鍵字節點（三種展開共用） */
+    _keywordNodeForButton(kw, label, position) {
+        const node = this.addNode(NodeTypes.KEYWORD, position, true);
+        if (node && node.data) {
+            node.data.keyword = kw.keyword;
+            node.data.matchType = kw.matchType || 'exact';
+            node.data.label = `🔑 ${label}`;
+            const el = document.getElementById(node.id);
+            if (el) { el.remove(); this.renderNode(node); }
+        }
+        return node;
     }
 
     /**
@@ -4038,7 +4037,9 @@ export class FlowDesigner {
                             }
                             break;
 
-                        case 'postback':
+                        case 'postback': {
+                            const pbKw = await this.matchKeywordPostback(action.data);
+                            if (pbKw) { newNode = this._keywordNodeForButton(pbKw, pbKw.keyword, position); break; }
                             newNode = this.addNode(NodeTypes.POSTBACK, position, true); // silent mode
                             if (newNode && newNode.data) {
                                 newNode.data.data = action.data || '';
@@ -4052,6 +4053,7 @@ export class FlowDesigner {
                                 }
                             }
                             break;
+                        }
 
                         case 'richmenuswitch': {
                             // 切換按鈕直接連到目標 Richmenu（和手動畫新框、選 Richmenu 的做法一致），不再夾一個 Menu Switch 節點
@@ -4196,7 +4198,9 @@ export class FlowDesigner {
                             if (el) { el.remove(); this.renderNode(newNode); }
                         }
                         break;
-                    case 'message':
+                    case 'message': {
+                        const msgKw = await this.matchKeyword(action.text);
+                        if (msgKw) { newNode = this._keywordNodeForButton(msgKw, action.text, position); break; }
                         newNode = this.addNode(NodeTypes.MESSAGE_TEXT, position, true);
                         if (newNode) {
                             newNode.data.text = action.text || '';
@@ -4205,7 +4209,10 @@ export class FlowDesigner {
                             if (el) { el.remove(); this.renderNode(newNode); }
                         }
                         break;
-                    case 'postback':
+                    }
+                    case 'postback': {
+                        const pbKw = await this.matchKeywordPostback(action.data);
+                        if (pbKw) { newNode = this._keywordNodeForButton(pbKw, pbKw.keyword, position); break; }
                         newNode = this.addNode(NodeTypes.POSTBACK, position, true);
                         if (newNode) {
                             newNode.data.data = action.data || '';
@@ -4214,9 +4221,11 @@ export class FlowDesigner {
                             if (el) { el.remove(); this.renderNode(newNode); }
                         }
                         break;
+                    }
                 }
 
                 if (newNode) {
+                    if (newNode.data) newNode.data.expandedFrom = flexNode.id; // 重設時用來找回自己展開出來的節點
                     this.createEdge(flexNode.id, `button_${i}`, newNode.id, 'input');
                 }
 
@@ -4310,7 +4319,9 @@ export class FlowDesigner {
                         }
                         break;
 
-                    case 'postback':
+                    case 'postback': {
+                        const pbKw = await this.matchKeywordPostback(action.data);
+                        if (pbKw) { newNode = this._keywordNodeForButton(pbKw, pbKw.keyword, position); break; }
                         newNode = this.addNode(NodeTypes.POSTBACK, position, true);
                         if (newNode) {
                             newNode.data.data = action.data || '';
@@ -4319,6 +4330,7 @@ export class FlowDesigner {
                             if (el) { el.remove(); this.renderNode(newNode); }
                         }
                         break;
+                    }
 
                     default:
                 }

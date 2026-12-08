@@ -255,6 +255,24 @@ describe('helper/flow_bridge.js — 寫回 Rich Menu（planRichMenuWriteBack）'
         ],
     });
 
+    it('lm:reply?key= 的按鈕展開成關鍵字節點：沒改接、不產生變更', async () => {
+        const { planRichMenuWriteBack } = await import('../../helper/flow_bridge.js');
+        const b = [{ bounds: { x: 0, y: 0, width: 10, height: 10 }, action: { type: 'postback', data: `lm:reply?key=${encodeURIComponent('價錢')}`, label: '價錢' } }];
+        const nodes = [{ id: 'rm', type: 'richmenu', data: { richmenuId: 'r', name: 'm' } }, { id: 'k', type: 'keyword', data: { keyword: '價目,價錢' } }];
+        const plan = planRichMenuWriteBack({ menuNodeId: 'rm', buttons: b, nodes, edges: [{ source: 'rm', sourceHandle: 'button_0', target: 'k' }] });
+        assert.equal(plan.changes.length, 0);
+    });
+
+    it('三種展開（Richmenu／Flex／Imagemap）對 message、lm:reply 的處理一致：都會對到關鍵字節點', async () => {
+        const { readFileSync } = await import('node:fs');
+        const src = readFileSync(new URL('../../js/flow_designer.js', import.meta.url), 'utf8');
+        assert.equal((src.match(/await this\.matchKeywordPostback\(action\.data\)/g) || []).length, 3);
+        assert.equal((src.match(/_keywordNodeForButton\(/g) || []).length >= 5, true);
+        const flex = src.slice(src.indexOf('async expandFlexButtons'), src.indexOf('async expandImagemapButtons'));
+        assert.match(flex, /await this\.matchKeyword\(action\.text\)/);
+        assert.match(flex, /expandedFrom = flexNode\.id/);
+    });
+
     it('切換按鈕直接連到目標 Richmenu 節點（展開後的樣子）：沒改接、不產生變更', async () => {
         const { planRichMenuWriteBack } = await import('../../helper/flow_bridge.js');
         const { nodes } = base();
