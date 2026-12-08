@@ -3,6 +3,7 @@
  */
 
 import { withBuiltinActions } from '../helper/richmenu_catalog.js';
+import { notifyEmbedSaved } from '../helper/embed.js';
 import { apiBase, getUserId } from '../helper/state.js';
 import { api } from '../helper/api.client.js';
 import { toast } from '../helper/toast.js';
@@ -288,6 +289,7 @@ async function saveQuickReply() {
             name: item.name,
             items: item.items
         });
+        notifyEmbedSaved('quickreply');
     } catch (error) {
         console.warn('後端儲存失敗，已儲存到本地');
     }

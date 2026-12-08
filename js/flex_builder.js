@@ -178,6 +178,7 @@ async function loadAndRenderInitialList(userId) {
 }
 
 import { withBuiltinActions } from '../helper/richmenu_catalog.js';
+import { notifyEmbedSaved } from '../helper/embed.js';
 import { getTagList } from './tag.js';
 import { showConfirm } from '../helper/modal.helper.js';
 import { toast, withButtonLoading } from "../helper/toast.js";
@@ -744,6 +745,7 @@ export async function pageInit(pageData) {
           // Reload everything from the server to get a fresh, clean state
           await loadAndRenderInitialList(getUserId());
           updateSyncButtonState(); // 更新同步按鈕狀態
+          notifyEmbedSaved('flex');
 
         } catch (err) {
           console.error("❌ 同步失敗:", err);

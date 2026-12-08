@@ -72,7 +72,7 @@ describe('到編輯器新建（Richmenu、Flex、Imagemap）', async () => {
         const fd = readFileSync(new URL('../../js/flow_designer.js', import.meta.url), 'utf8');
         const allowed = fd.slice(fd.indexOf('const FD_ALLOWED'), fd.indexOf(']);', fd.indexOf('const FD_ALLOWED')));
         assert.match(allowed, /'openBuilder'/);
-        assert.match(fd, / {4}openBuilder\(kind\) \{/);
+        assert.match(fd, / {4}async openBuilder\(kind, \{ nodeId \} = \{\}\) \{/);
         const menu = fd.slice(fd.indexOf('    async _renderAddMenuExisting('), fd.indexOf('    findOpenPosition('));
         assert.match(menu, /builderKindFor\(/);
         const loader = readFileSync(new URL('../../js/flow_designer_data_loader.js', import.meta.url), 'utf8');

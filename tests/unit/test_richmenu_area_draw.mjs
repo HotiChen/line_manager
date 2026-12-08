@@ -93,6 +93,10 @@ describe('新的 Flex／選單：先建空白節點，再到編輯器做', () =>
         assert.match(src, /if \(value !== NEW_BLANK\) await this\.selectRichmenu\(target\.id, value\);/);
         assert.match(src, /if \(firstBlank\) this\.selectNode\(firstBlank\);/);
     });
+    it('畫框視窗選「＋ 新建」→ 當場開編輯器，存好就自動選它（沒存就留著「新建」，建空白節點）', () => {
+        const src = readFileSync(new URL('../../js/flow_designer.js', import.meta.url), 'utf8');
+        assert.match(src, /if \(valueEl\.value === NEW_BLANK\) \{\s*const pick = await this\.openBuilder\(NEW_AREA_BUILDER\[spec\.type\], \{ nodeId: null \}\);\s*if \(pick\) area\.target\.value = pick;\s*renderList\(\);/);
+    });
 });
 
 describe('validateNewAreas：整批', () => {

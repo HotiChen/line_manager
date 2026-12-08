@@ -101,6 +101,12 @@
       overflow-y: auto;
     }
 
+    /* 嵌在 Flow Designer 的大視窗裡（?embed=1）：藏側邊欄與手機頂欄，只留編輯區 */
+    body.lm-embed .sidebar-container,
+    body.lm-embed .mobile-topbar,
+    body.lm-embed .mobile-nav-backdrop { display: none !important; }
+    body.lm-embed .main-content-area { margin-left: 0 !important; padding-top: 0 !important; }
+
     .main-content-area {
       margin-left: 240px;
       min-height: 100vh;

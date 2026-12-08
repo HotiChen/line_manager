@@ -2,6 +2,7 @@
 // LINE Bot 視覺化流程設計器
 
 import { existingChoices, hasExistingSource, EXISTING_SOURCES, BUILDER_PAGES, builderKindFor, builderUrl } from './flow_add_menu.js';
+import { readEmbedSaved, newlyAdded } from '../helper/embed.js';
 import { NEW_AREA_TARGETS, NEW_BLANK, toMenuRect, newAreaProblem, validateNewAreas } from '../helper/richmenu_area_draw.js';
 import { apiBase, liffId as configLiffId } from '../env/config.js';
 import { getUserId, setUserId } from '../helper/state.js';
@@ -32,6 +33,9 @@ function escapeHtml(str) {
  *   data-fd-stop = 點擊時不往上傳（避免觸發節點選取）
  * 圖片：data-fd-src 在過濾後才設定（只接受 blob: 與 https:），data-fd-load 在載入完成後呼叫。
  */
+/** 畫新框時「＋ 新建」要開哪個編輯器 */
+const NEW_AREA_BUILDER = { message_flex: 'flex', richmenu: 'richmenu' };
+
 const FD_ALLOWED = new Set([
     'zoomNode', 'hideSearch', 'deleteNode', 'selectRichmenu', 'selectFlex', 'selectImagemap', 'selectKeyword',
     'expandRichmenuButtons', 'expandFlexButtons', 'expandImagemapButtons', 'updateNodeText', 'removeSequenceMessage',
@@ -1086,12 +1090,12 @@ export class FlowDesigner {
         // Richmenu／Flex／Imagemap 要圖片與版面，畫布上做不了：開編輯器新建
         const builderKind = builderKindFor(type);
         if (builderKind) {
-            const open = this._contextMenuItem('bi-box-arrow-up-right', '#2980b9', `到${BUILDER_PAGES[builderKind].label}新建（新分頁）`);
+            const open = this._contextMenuItem('bi-window-plus', '#2980b9', `新建（在${BUILDER_PAGES[builderKind].label}裡做）`);
             open.onclick = () => {
                 const node = this.addNode(type, this._contextMenuPosition(canvasX, canvasY));
                 menu.remove();
                 if (node) this.selectNode(node.id);
-                this.openBuilder(builderKind);
+                if (node) this.openBuilder(builderKind, { nodeId: node.id });
             };
             menu.appendChild(open);
         }
@@ -3320,7 +3324,7 @@ export class FlowDesigner {
                 </div>
                 ${node.data.richmenuId ? `
                 <div id="rm-drift-${node.id}" class="mt-2"></div>
-                <button class="btn btn-sm btn-outline-primary w-100 mt-2" title="在新分頁打開 Rich Menu 編輯器並選好這個選單（新增按鈕、換圖、改範圍）"
+                <button class="btn btn-sm btn-outline-primary w-100 mt-2" title="打開 Rich Menu 編輯器並選好這個選單（新增按鈕、換圖、改範圍）"
                         data-fd-click="openRichmenuEditor" data-fd-args='["${node.id}"]'>
                     <i class="bi bi-pencil-square"></i> 到編輯器修改（新增按鈕、換圖）
                 </button>
@@ -5774,27 +5778,96 @@ export class FlowDesigner {
     }
 
     /**
-     * 在新分頁打開 Richmenu／Flex／Imagemap 編輯器新建一個；
-     * 回到這個分頁時重新載入那份清單，新建的就能直接選。
+     * 在 Flow Designer 裡的大視窗開編輯器（主後台的編輯頁，嵌入模式）。
+     * 編輯器存檔成功會通知（helper/embed.js），收到就關掉大視窗。
+     * 疊在目前開著的 modal 裡面（Bootstrap 會把焦點搶回 modal，放外面打不了字）。
+     * @returns {Promise<boolean>} 有沒有存檔
      */
-    openBuilder(kind) {
-        const url = builderUrl(kind, window.location.href);
-        if (!url) return;
-        window.open(url, '_blank', 'noopener');
-        if (this._builderReturnHandler) window.removeEventListener('focus', this._builderReturnHandler);
-        this._builderReturnHandler = async () => {
-            window.removeEventListener('focus', this._builderReturnHandler);
-            this._builderReturnHandler = null;
-            try {
-                await dataLoader.reloadData(kind);
-                if (this.selectedNode) this.showNodeProperties(this.selectedNode);
-                toast.info?.(`已重新載入${BUILDER_PAGES[kind].label.replace('編輯器', '')}清單`);
-            } catch { /* 載入函式自己會提示 */ }
-        };
-        window.addEventListener('focus', this._builderReturnHandler);
+    _openEmbeddedEditor(url, title) {
+        return new Promise((resolve) => {
+            const host = document.querySelector('.modal.show') || document.body;
+            const overlay = document.createElement('div');
+            overlay.className = 'fd-embedded-editor';
+            overlay.style.cssText = 'position: fixed; inset: 0; z-index: 2000; background: rgba(0,0,0,0.45); display: flex; padding: 16px;';
+            const panel = document.createElement('div');
+            panel.style.cssText = 'flex: 1; display: flex; flex-direction: column; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 10px 40px rgba(0,0,0,0.3);';
+            const bar = document.createElement('div');
+            bar.style.cssText = 'display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #eee;';
+            const label = document.createElement('strong');
+            label.textContent = title;
+            const hint = document.createElement('span');
+            hint.className = 'text-muted small';
+            hint.textContent = '存檔後會自動回到 Flow';
+            const close = document.createElement('button');
+            close.type = 'button';
+            close.className = 'btn btn-sm btn-outline-secondary ms-auto';
+            close.textContent = '關閉';
+            bar.append(label, hint, close);
+            const frame = document.createElement('iframe');
+            frame.src = url;
+            frame.title = title;
+            frame.style.cssText = 'flex: 1; width: 100%; border: 0;';
+            panel.append(bar, frame);
+            overlay.appendChild(panel);
+
+            let saved = false;
+            const finish = () => {
+                window.removeEventListener('message', onMessage);
+                overlay.remove();
+                resolve(saved);
+            };
+            const onMessage = (event) => {
+                if (!readEmbedSaved(event, { origin: window.location.origin, source: frame.contentWindow })) return;
+                saved = true;
+                finish();
+            };
+            window.addEventListener('message', onMessage);
+            close.onclick = () => {
+                if (!saved && !window.confirm('還沒存檔的內容會不見，確定關閉？')) return;
+                finish();
+            };
+            host.appendChild(overlay);
+        });
     }
 
-    /** 在新分頁打開 Rich Menu 編輯器並選好這個選單；回到這個分頁時自動比對有沒有改過 */
+    /**
+     * 新建 Richmenu／Flex／Imagemap／Quick Reply：在大視窗開編輯器，存檔後重新載入清單、找出剛做好的。
+     * 目前選取的節點是同一種時，直接幫它選好。
+     * @returns {Promise<string|null>} 剛做好的那個的值（richMenuId／flexId／baseUrl）；沒存檔或找不到 → null
+     */
+    async openBuilder(kind, { nodeId } = {}) {
+        const url = builderUrl(kind, window.location.href, { embed: true });
+        if (!url) return null;
+        const nodeType = { richmenu: NodeTypes.RICHMENU, flex: NodeTypes.MESSAGE_FLEX, imagemap: NodeTypes.MESSAGE_IMAGEMAP }[kind] || null;
+        const source = nodeType ? EXISTING_SOURCES[nodeType] : null;
+        if (source && !Array.isArray(dataLoader.cache[source.cacheKey])) {
+            try { await dataLoader[source.loader](); } catch { /* 載入函式自己會提示 */ }
+        }
+        const before = nodeType ? existingChoices(nodeType, dataLoader.cache).map(c => c.value) : [];
+
+        const saved = await this._openEmbeddedEditor(url, BUILDER_PAGES[kind].label);
+        if (!saved) return null;
+
+        let pick = null;
+        if (nodeType) {
+            try { await dataLoader.reloadData(kind); } catch { /* 載入函式自己會提示 */ }
+            const fresh = newlyAdded(before, existingChoices(nodeType, dataLoader.cache));
+            pick = fresh.length ? fresh[fresh.length - 1].value : null;
+        }
+        const targetId = nodeId !== undefined ? nodeId : this.selectedNode;
+        const target = targetId && this.nodes.find(n => n.id === targetId);
+        if (pick && target && target.type === nodeType) {
+            await this[source.select](target.id, pick);
+        } else if (this.selectedNode) {
+            this.showNodeProperties(this.selectedNode);
+        }
+        const name = BUILDER_PAGES[kind].label.replace(' 編輯器', '').replace('編輯器', '');
+        if (pick) toast.success(`已存好新的${name}`);
+        else if (nodeType) toast.info?.(`已存檔；清單已更新，沒有新增的${name}（是改了現有的嗎？）`);
+        return pick;
+    }
+
+    /** 在大視窗打開 Rich Menu 編輯器並選好這個選單；關掉後比對選單有沒有在那邊改過 */
     async openRichmenuEditor(nodeId) {
         const node = this.nodes.find(n => n.id === nodeId);
         if (!node || !node.data.richmenuId) return;
@@ -5805,9 +5878,11 @@ export class FlowDesigner {
         } catch { /* 用畫布上的 ID */ }
         const url = new URL('../index.html', window.location.href);
         url.searchParams.set('edit', id);
+        url.searchParams.set('embed', '1');
         url.hash = 'richmenu';
-        window.open(url.toString(), '_blank', 'noopener');
-        this._recheckRichmenuOnReturn = node.id;
+        await this._openEmbeddedEditor(url.toString(), `Rich Menu 編輯器：${node.data.name || id}`);
+        dataLoader.cache.richmenus = null;
+        await this.checkRichmenuDrift(node);
     }
 
     /** 讀 LINE 上的 Rich Menu 別名（寫回時要用最新的） */
@@ -5980,7 +6055,7 @@ export class FlowDesigner {
                     if (spec.canCreate) {
                         const fresh = document.createElement('option');
                         fresh.value = NEW_BLANK;
-                        fresh.textContent = `＋ 新建${spec.label}（建好節點後到編輯器做）`;
+                        fresh.textContent = `＋ 新建${spec.label}（在這裡編輯）`;
                         valueEl.appendChild(fresh);
                     }
                     for (const c of existingChoices(spec.type, dataLoader.cache)) {
@@ -5990,7 +6065,15 @@ export class FlowDesigner {
                         o.textContent = c.label;
                         valueEl.appendChild(o);
                     }
-                    valueEl.onchange = () => { area.target.value = valueEl.value; };
+                    valueEl.onchange = async () => {
+                        area.target.value = valueEl.value;
+                        // 「＋ 新建」：當場在大視窗開編輯器，存好就選它；沒存就留著「新建」（建空白節點，之後再做）
+                        if (valueEl.value === NEW_BLANK) {
+                            const pick = await this.openBuilder(NEW_AREA_BUILDER[spec.type], { nodeId: null });
+                            if (pick) area.target.value = pick;
+                            renderList();
+                        }
+                    };
                 } else {
                     valueEl = document.createElement('input');
                     valueEl.type = 'text';
@@ -6076,11 +6159,11 @@ export class FlowDesigner {
             this.updateConnectedEdges(node.id);
         }
         this.saveToLocalStorage();
-        // 有「新建」的：打開那個空白節點的屬性，上面有「到編輯器新建」，做好回來在下拉選單選它
+        // 有沒做完的「新建」：打開那個空白節點的屬性，上面有「新建（在這裡編輯）」
         if (firstBlank) this.selectNode(firstBlank);
         else if (this.selectedNode === node.id) this.showNodeProperties(node.id);
         toast.success(firstBlank
-            ? `已加 ${drawn.length} 個新框。新建的節點請按右邊「到編輯器新建」，做好回來選它，再寫回 Rich Menu`
+            ? `已加 ${drawn.length} 個新框。還沒做的那個請按右邊「新建（在這裡編輯）」，做好再寫回 Rich Menu`
             : `已加 ${drawn.length} 個新框。確認沒問題後，點選單節點按「寫回 Rich Menu」才會到 LINE`);
     }
 

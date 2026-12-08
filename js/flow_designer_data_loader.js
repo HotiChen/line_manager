@@ -451,14 +451,14 @@ export class FlowDataLoader {
     /**
      * 產生資源選擇器 HTML
      */
-    /** Richmenu／Flex／Imagemap：「到編輯器新建」按鈕（開新分頁，回來自動重新載入清單） */
+    /** Richmenu／Flex／Imagemap：「新建」按鈕（在 Flow 裡的大視窗開編輯器，存檔後自動選好） */
     renderBuilderButton(type) {
         const labels = { richmenu: 'Rich Menu', flex: 'Flex', imagemap: 'Imagemap' };
         if (!labels[type]) return '';
         return `
             <button class="btn btn-sm btn-outline-primary w-100 mt-2" data-fd-click="openBuilder" data-fd-args='["${type}"]'
-                    title="在新分頁打開編輯器；做好後回到這裡，清單會自動重新載入">
-                <i class="bi bi-plus-lg"></i> 到 ${labels[type]} 編輯器新建一個
+                    title="在這裡打開編輯器；存檔後自動回來並選好">
+                <i class="bi bi-plus-lg"></i> 新建 ${labels[type]}（在這裡編輯）
             </button>
         `;
     }

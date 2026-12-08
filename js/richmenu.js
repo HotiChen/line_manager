@@ -1,6 +1,7 @@
 
 
 import { initRichmenuBatch } from "./richmenu_batch.js";
+import { notifyEmbedSaved } from '../helper/embed.js';
 import { showLoader, hideLoader, LoadingManager } from './shared/loader.js';
 import { setInnerHTML } from "../helper/security.js";
 import { processImageFor } from './image.helper.js';
@@ -1670,6 +1671,7 @@ async function syncRichmenusToServer(desiredDefaultMenuName = null) {
 
     addLog("🎉 所有步驟同步完成！");
     await fetchRichMenuList();
+    notifyEmbedSaved('richmenu');
   } finally {
     // 確保 loader 與 lock 一定會被關閉
     isSyncingRichmenus = false;

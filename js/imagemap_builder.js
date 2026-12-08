@@ -1,6 +1,7 @@
 
 import { CanvasHelper } from './canva.module.js?v=0.0001';
 import { processImageFor } from './image.helper.js';
+import { notifyEmbedSaved } from '../helper/embed.js';
 import {
   detectBuilder,
   getSupportedMsgTypes,
@@ -902,6 +903,7 @@ document.getElementById("upload-imagemap")?.addEventListener("click", async func
 
       if (result.success) {
         toast.success("✅ 上傳成功：" + (result.message || ""));
+        notifyEmbedSaved('imagemap');
       } else {
         toast.error("❌ 上傳失敗：" + (result.error || "未知錯誤"));
       }

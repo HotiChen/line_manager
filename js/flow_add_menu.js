@@ -45,13 +45,14 @@ export function existingChoices(nodeType, cache, query = '') {
 
 /**
  * 「到編輯器新建」：Richmenu、Flex、Imagemap 要圖片、版面，畫布上做不了，
- * 開主後台對應的編輯頁（新分頁）。回到 Flow Designer 時重新載入那份清單。
+ * 在 Flow Designer 的大視窗裡開主後台對應的編輯頁（嵌入模式，helper/embed.js）；存檔後重新載入清單、選好新的。
  * key 是 dataLoader.reloadData / renderResourceSelector 用的資源名稱。
  */
 export const BUILDER_PAGES = {
     richmenu: { page: 'richmenu', label: 'Rich Menu 編輯器' },
     flex: { page: 'flex_builder', label: 'Flex 編輯器' },
     imagemap: { page: 'imagemap_builder', label: 'Imagemap 編輯器' },
+    quickreply: { page: 'quick_reply_builder', label: 'Quick Reply 編輯器' },
 };
 
 /** 節點類型 → 資源名稱（沒有編輯器可開的回 null） */
@@ -60,10 +61,11 @@ export function builderKindFor(nodeType) {
 }
 
 /** 編輯頁網址（相對於 Flow Designer 所在的 pages/） */
-export function builderUrl(kind, base) {
+export function builderUrl(kind, base, { embed = false } = {}) {
     const target = BUILDER_PAGES[kind];
     if (!target) return null;
     const url = new URL('../index.html', base);
+    if (embed) url.searchParams.set('embed', '1');
     url.hash = target.page;
     return url.toString();
 }

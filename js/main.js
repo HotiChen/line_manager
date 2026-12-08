@@ -1,5 +1,6 @@
 import * as config from '../env/config.js?v=223';
 import { initLiff } from "./liff.js";
+import { isEmbedded } from "../helper/embed.js";
 import { setInnerHTML } from "../helper/security.js";
 import { setupGlobalErrorHandlers, ErrorHandler } from "../helper/error.handler.js";
 import { setUserId, getUserId, clearUserId, apiBase, debug } from "../helper/state.js";
@@ -197,6 +198,8 @@ async function revealOptionalFeatures() {
 
 // 監聽 DOM 載入
 window.addEventListener("DOMContentLoaded", () => {
+  // 嵌在 Flow Designer 的大視窗裡：只留編輯區（helper/embed.js）
+  if (isEmbedded()) document.body.classList.add('lm-embed');
   // 自動清理 Modal 背景 (Bootstrap 5 輔助)
   document.addEventListener('hidden.bs.modal', () => {
     if (!document.querySelector('.modal.show')) {
