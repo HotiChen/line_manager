@@ -9,6 +9,7 @@ import { apiBase, liffId as configLiffId } from '../env/config.js';
 import { getUserId, setUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
 import { showLoader, hideLoader } from './shared/loader.js';
+import { extractFlexButtons } from '../helper/flex_buttons.js';
 import { dataLoader } from './flow_designer_data_loader.js';
 import FlowNodeAdapter from './flow_node_adapter.js';
 import { ApiClient as api } from '../helper/api.client.js';
@@ -1687,6 +1688,8 @@ export class FlowDesigner {
                         }
                     }
 
+                    this.attachFlexDots(node, container);
+
                 } catch (error) {
                     console.error('[Flex Render] Flex Message 渲染錯誤:', error);
                     console.error('[Flex Render] Error stack:', error.stack);
@@ -3237,6 +3240,49 @@ export class FlowDesigner {
     }
 
     /**
+     * Flex 節點：每一顆按鈕放一個連接點，線從按鈕出去（Tim 2026-12-09）。
+     * 點放在按鈕裡面，所以跟著 Carousel 橫向捲動；捲出去的點被容器切掉，線改貼在容器邊緣（outputDotPoint）。
+     * 畫面上的按鈕數量對不上資料（渲染失敗等）就不放，線退回節點右邊。
+     */
+    attachFlexDots(node, container) {
+        const els = [...container.querySelectorAll('[data-flex-type="button"]')];
+        let buttons = node.data.buttons || [];
+        if (buttons.length !== els.length) {
+            // 舊存檔的清單可能是舊規則抓的：照現在的規則重抓，對得上畫面才用
+            const fresh = this.extractFlexButtons(node.data.contents);
+            if (fresh.length === els.length) { node.data.buttons = fresh; buttons = fresh; }
+        }
+        if (!buttons.length || els.length !== buttons.length) return;
+        const multi = node.data.contents && node.data.contents.type === 'carousel';
+        els.forEach((el, i) => {
+            if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+            const dot = document.createElement('div');
+            dot.className = 'flex-connection-point';
+            dot.dataset.nodeId = node.id;
+            dot.dataset.output = `button_${i}`;
+            dot.title = `連接：${multi ? `第 ${buttons[i].bubble + 1} 張卡片 · ` : ''}${buttons[i].label}`;
+            dot.textContent = multi ? String(buttons[i].bubble + 1) : '';
+            dot.style.cssText = 'position:absolute; right:2px; top:50%; transform:translateY(-50%); width:18px; height:18px; border-radius:50%; background:#e74c3c; border:2px solid #fff; color:#fff; font-size:10px; line-height:14px; text-align:center; cursor:crosshair; z-index:10; box-shadow:0 1px 3px rgba(0,0,0,.3);';
+            dot.addEventListener('mousedown', (e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                this.startConnectionDrag(node.id, 'output', e, `button_${i}`);
+            });
+            el.appendChild(dot);
+        });
+        if (!container.dataset.dotScroll) {
+            container.dataset.dotScroll = '1';
+            let queued = false;
+            container.addEventListener('scroll', () => {
+                if (queued) return;
+                queued = true;
+                requestAnimationFrame(() => { queued = false; this.updateConnectedEdges(node.id); });
+            });
+        }
+        this.updateConnectedEdges(node.id);
+    }
+
+    /**
      * Rich Menu／Imagemap 節點：線從圖上那一格的連接點出去（Tim 2026-12-09），不是從節點右邊。
      * 找得到點（圖載入完才有）就回畫布座標，找不到回 null，呼叫端退回節點右邊中間。
      */
@@ -3247,10 +3293,19 @@ export class FlowDesigner {
         const d = dot.getBoundingClientRect();
         const n = sourceElement.getBoundingClientRect();
         if (!d.width || !n.width) return null;
+        let cx = d.left + d.width / 2;
+        let cy = d.top + d.height / 2;
+        // 點在可捲動的容器（Flex Carousel）裡、捲出去了：線貼在容器邊緣，不要飄到節點外面
+        const wrap = dot.closest('.flex-preview-wrapper');
+        if (wrap) {
+            const w = wrap.getBoundingClientRect();
+            cx = Math.min(Math.max(cx, w.left), w.right);
+            cy = Math.min(Math.max(cy, w.top), w.bottom);
+        }
         const k = (this.canvasZoom || 1) * (sourceNode.scale || 1);
         return {
-            x: (sourceNode.position?.x ?? 0) + (d.left + d.width / 2 - n.left) / k,
-            y: (sourceNode.position?.y ?? 0) + (d.top + d.height / 2 - n.top) / k,
+            x: (sourceNode.position?.x ?? 0) + (cx - n.left) / k,
+            y: (sourceNode.position?.y ?? 0) + (cy - n.top) / k,
         };
     }
 
@@ -4504,35 +4559,7 @@ export class FlowDesigner {
      * 從 Flex JSON 提取按鈕資料
      */
     extractFlexButtons(contents) {
-        if (!contents) return [];
-
-        const buttons = [];
-
-        // 遞迴搜尋 Flex JSON 中的所有 action
-        const findActions = (obj, path = '') => {
-            if (!obj || typeof obj !== 'object') return;
-
-            if (obj.type === 'button' && obj.action) {
-                buttons.push({
-                    label: obj.action.label || obj.label || '按鈕',  // ✅ 優先嘗試 action.label，再試 label
-                    action: obj.action
-                });
-            }
-
-            // 遞迴搜尋子元素
-            for (const key in obj) {
-                if (Array.isArray(obj[key])) {
-                    obj[key].forEach((item, idx) => findActions(item, `${path}.${key}[${idx}]`));
-                } else if (typeof obj[key] === 'object') {
-                    findActions(obj[key], `${path}.${key}`);
-                }
-            }
-        };
-
-        findActions(contents);
-
-
-        return buttons;
+        return extractFlexButtons(contents);
     }
 
     /**

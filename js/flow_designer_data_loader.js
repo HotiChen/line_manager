@@ -10,6 +10,7 @@ import { toast } from '../helper/toast.js';
 import { ApiClient as api } from '../helper/api.client.js';
 import { parseRichMenuCatalog, withBuiltinActions } from '../helper/richmenu_catalog.js';
 import { formatFlowActionLabel } from '../helper/flow_bridge.js';
+import { extractFlexButtons } from '../helper/flex_buttons.js';
 
 /**
  * 流程設計器資料載入器
@@ -216,30 +217,7 @@ export class FlowDataLoader {
      * 從 Flex contents 中提取按鈕資訊
      */
     extractFlexButtons(contents) {
-        const buttons = [];
-
-        const findButtons = (obj, path = '') => {
-            if (!obj || typeof obj !== 'object') return;
-
-            // 找到按鈕
-            if (obj.type === 'button' && obj.action) {
-                buttons.push({
-                    id: `action_${buttons.length}`,
-                    label: obj.action.label || obj.action.text || '按鈕',
-                    action: obj.action
-                });
-            }
-
-            // 遞迴搜尋
-            for (const key in obj) {
-                if (typeof obj[key] === 'object') {
-                    findButtons(obj[key], `${path}.${key}`);
-                }
-            }
-        };
-
-        findButtons(contents);
-        return buttons;
+        return extractFlexButtons(contents);
     }
 
     /**

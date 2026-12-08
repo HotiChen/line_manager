@@ -61,3 +61,23 @@ describe('線從 Rich Menu／Imagemap 圖上那一格出發', () => {
         assert.equal((fd.match(/this\.updateConnectedEdges\(nodeId\); \/\/ 連接點出現了/g) || []).length, 2);
     });
 });
+
+describe('Flex 節點：連接點放在每顆按鈕上', () => {
+    it('畫面按鈕數對得上資料才放點，點帶 button_N 並可拖線', () => {
+        assert.match(fd, /els\.length !== buttons\.length\) return;/);
+        assert.match(fd, /dot\.dataset\.output = `button_\$\{i\}`;/);
+        assert.match(fd, /startConnectionDrag\(node\.id, 'output', e, `button_\$\{i\}`\)/);
+        assert.match(fd, /\[data-flex-type="button"\]/);
+    });
+    it('Carousel 點上標第幾張卡片', () => {
+        assert.match(fd, /dot\.textContent = multi \? String\(buttons\[i\]\.bubble \+ 1\) : '';/);
+    });
+    it('橫向捲動：捲動時重畫線，捲出去的點線貼容器邊緣', () => {
+        assert.match(fd, /container\.addEventListener\('scroll'/);
+        assert.match(fd, /dot\.closest\('\.flex-preview-wrapper'\)/);
+        assert.match(fd, /cx = Math\.min\(Math\.max\(cx, w\.left\), w\.right\);/);
+    });
+    it('按鈕清單只有一份實作', () => {
+        assert.match(fd, /extractFlexButtons\(contents\) \{\s*return extractFlexButtons\(contents\);/);
+    });
+});
