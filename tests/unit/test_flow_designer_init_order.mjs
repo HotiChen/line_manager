@@ -50,3 +50,14 @@ describe('Flow Designer：經過 setInnerHTML 的 HTML 不可用行內事件（D
         for (const m of new Set(used)) assert.match(allowBlock[1], new RegExp(`'${m}'`), `${m} 不在白名單`);
     });
 });
+
+describe('Flow Designer：打開時是空白畫布（Tim 2026-12-08）', () => {
+    it('init() 不自動載入上次的草稿', () => {
+        const src = strip(read('js/flow_designer.js'));
+        const start = src.indexOf('    init() {');
+        const body = src.slice(start, src.indexOf('initNodePalette() {', start));
+        assert.ok(start > 0 && body.length > 0, '找不到 init()');
+        assert.match(body, /createSvgLayer\s*\(/);
+        assert.doesNotMatch(body, /loadFromLocalStorage\s*\(/);
+    });
+});

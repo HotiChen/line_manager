@@ -316,7 +316,9 @@ export class FlowDesigner {
     init() {
         this.createSvgLayer();
         this.setupEventListeners();
-        this.loadFromLocalStorage();
+        // 打開時一律是空白畫布（Tim 2026-12-08）。存過的流程用「開啟」載入；
+        // 上一次沒存的草稿不再自動帶出來 —— 它常常是別的帳號或早就不要的舊圖。
+        localStorage.removeItem('flow_designer_draft');
         this.createMinimap();
         this.initNodePalette();
         // 初始狀態推入 history
