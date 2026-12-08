@@ -1,0 +1,48 @@
+/**
+ * Flow 設計器（Tim 2026-12-09）：右鍵選單關得掉、節點先寫類型、換 Rich Menu 清舊按鈕、Flex 按鈕清單。
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const fd = readFileSync(new URL('../../js/flow_designer.js', import.meta.url), 'utf8');
+const ad = readFileSync(new URL('../../js/flow_node_adapter.js', import.meta.url), 'utf8');
+
+describe('右鍵選單', () => {
+    it('點選單外面、右鍵、Esc、滾輪都關（capture，不被節點擋住）', () => {
+        assert.match(fd, /const events = \['pointerdown', 'contextmenu', 'keydown', 'wheel'\];/);
+        assert.match(fd, /addEventListener\(t, close, true\)/);
+        assert.match(fd, /menu\.contains\(e\.target\)\) return;/);
+        assert.match(fd, /e\.key !== 'Escape'\) return;/);
+    });
+});
+
+describe('節點標題', () => {
+    it('標題是類型，主要內容在下一行（Richmenu、Flex 本來就有名稱行，不重複）', () => {
+        assert.match(fd, /<span style="font-weight: bold;">\$\{node\.config\.label\}<\/span>/);
+        assert.match(fd, /node\.type !== NodeTypes\.RICHMENU && node\.type !== NodeTypes\.MESSAGE_FLEX\) \{\s*innerHTML \+= `<div class="flow-node-main"/);
+    });
+});
+
+describe('換 Rich Menu', () => {
+    it('雙擊換選單：舊按鈕節點清掉（含後面還有接東西的）、重新展開', () => {
+        assert.match(fd, /oldRichmenuId && node\.data\.richmenuId !== oldRichmenuId/);
+        assert.match(fd, /_clearRichmenuExpansion\(node, \{ dropConnected: true \}\)/);
+        assert.match(fd, /node\.data\.isExpanded = false;[\s\S]{0,200}expandRichmenuButtons\(node\)/);
+        assert.match(fd, /if \(dropConnected\) return true;/);
+    });
+    it('重設回目前設定也走同一個清理', () => {
+        assert.match(fd, /this\.pushHistory\(\);\s*this\._clearRichmenuExpansion\(node\);/);
+    });
+    it('選單選擇器把尺寸和別名也帶進來', () => {
+        assert.match(ad, /node\.data\.alias = details\.alias \|\| '';[\s\S]{0,200}node\.data\.size = details\.size;/);
+    });
+});
+
+describe('Flex 節點的按鈕清單', () => {
+    it('從關鍵字帶出來、選擇器選的、舊存檔都補 buttons', () => {
+        assert.match(fd, /replyNode\.data\.buttons = this\.extractFlexButtons\(flexMessage\.contents\);/);
+        assert.match(ad, /node\.data\.buttons = details\.buttons \|\| \[\];/);
+        assert.match(fd, /renderFlexProperties\(node\) \{[\s\S]{0,300}node\.data\.buttons = this\.extractFlexButtons\(node\.data\.contents\);/);
+    });
+});

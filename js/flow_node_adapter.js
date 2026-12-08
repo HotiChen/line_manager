@@ -372,8 +372,10 @@ export class FlowNodeAdapter {
             const details = await dataLoader.loadRichmenuDetails(selectedId);
             if (details) {
                 node.data.richmenuId = details.richMenuId;
+                node.data.alias = details.alias || '';
                 node.data.name = details.name;
                 node.data.imageUrl = details.imageUrl;
+                node.data.size = details.size;
                 node.data.buttons = details.buttons;
                 onSave(node);
                 toast.success('Richmenu 已選取');
@@ -398,6 +400,7 @@ export class FlowNodeAdapter {
                 node.data.title = details.title;
                 node.data.altText = details.altText;
                 node.data.contents = details.contents;
+                node.data.buttons = details.buttons || [];
                 onSave(node);
                 toast.success('Flex Message 已選取');
             }

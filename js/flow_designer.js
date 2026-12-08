@@ -987,10 +987,18 @@ export class FlowDesigner {
         document.body.appendChild(menu);
         this._fitContextMenu(menu);
 
-        // 點擊其他地方關閉
-        setTimeout(() => {
-            document.addEventListener('click', () => menu.remove(), { once: true });
-        }, 0);
+        // 點選單以外的任何地方（含節點、畫布、右鍵）、按 Esc、滾輪都關閉。
+        // 用 capture：節點和畫布會自己擋住 click，原本的 document click 收不到，選單就關不掉
+        const close = (e) => {
+            if (!menu.isConnected) { stop(); return; }
+            if (e && e.type !== 'keydown' && e.type !== 'wheel' && menu.contains(e.target)) return;
+            if (e && e.type === 'keydown' && e.key !== 'Escape') return;
+            menu.remove();
+            stop();
+        };
+        const events = ['pointerdown', 'contextmenu', 'keydown', 'wheel'];
+        const stop = () => events.forEach(t => document.removeEventListener(t, close, true));
+        setTimeout(() => events.forEach(t => document.addEventListener(t, close, true)), 0);
     }
 
     /** 右鍵選單的一列（圖示＋文字；more = 右邊有 › 表示還有下一層） */
@@ -1342,7 +1350,7 @@ export class FlowDesigner {
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <i class="bi ${node.config.icon}" style="color: ${node.config.color}"></i>
-                    <span style="font-weight: bold;">${node.data.label || node.data.name || node.config.label}</span>
+                    <span style="font-weight: bold;">${node.config.label}</span>
                 </div>
                 <div class="node-zoom-controls" style="display: flex; gap: 4px;">
                     <button data-fd-click="zoomNode" data-fd-args='["${node.id}",0.1]' data-fd-stop="1" 
@@ -1354,6 +1362,11 @@ export class FlowDesigner {
                 </div>
             </div>
         `;
+        // 先講這是什麼類型（上面的標題），再講主要內容。Richmenu、Flex 的名稱下面本來就會印，不重複
+        const mainLabel = node.data.label || node.data.name;
+        if (mainLabel && mainLabel !== node.config.label && node.type !== NodeTypes.RICHMENU && node.type !== NodeTypes.MESSAGE_FLEX) {
+            innerHTML += `<div class="flow-node-main" style="font-size: 12px; font-weight: bold; color: #333; margin-bottom: 4px; word-break: break-word;">${mainLabel}</div>`;
+        }
 
         // 特殊處理：Richmenu 節點顯示圖片和按鈕區域
         if (node.type === NodeTypes.RICHMENU && node.data.imageUrl) {
@@ -1475,9 +1488,22 @@ export class FlowDesigner {
         nodeElement.ondblclick = (e) => {
             e.stopPropagation();
 
+            // 換 Rich Menu：舊選單展開出來的按鈕節點要清掉，新選單的按鈕重新展開
+            const oldRichmenuId = node.type === NodeTypes.RICHMENU ? node.data.richmenuId : null;
+
             // 使用 FlowNodeAdapter 開啟編輯器
             FlowNodeAdapter.editNode(node, (updatedNode) => {
-                // 更新節點資料
+                if (oldRichmenuId && node.data.richmenuId !== oldRichmenuId) {
+                    this.pushHistory();
+                    this._clearRichmenuExpansion(node, { dropConnected: true });
+                    node.data.isExpanded = false;
+                    this.updateMinimap();
+                    queueMicrotask(async () => {
+                        await this.expandRichmenuButtons(node);
+                        this.saveToLocalStorage();
+                        if (this.selectedNode === node.id) this.showNodeProperties(node.id);
+                    });
+                }
 
                 // 重新渲染節點
                 const oldElement = document.getElementById(node.id);
@@ -3381,6 +3407,10 @@ export class FlowDesigner {
      * Flex Message 屬性編輯器
      */
     renderFlexProperties(node) {
+        // 舊存檔、或從關鍵字帶出來的節點可能沒有 buttons：有 contents 就當場補上
+        if (!(node.data.buttons && node.data.buttons.length) && node.data.contents) {
+            node.data.buttons = this.extractFlexButtons(node.data.contents);
+        }
         return `
             ${dataLoader.renderResourceSelector('flex', node.data.flexId)}
             
@@ -4358,6 +4388,8 @@ export class FlowDesigner {
                                                 replyNode.data.flexId = flexMessage.id;
                                                 replyNode.data.title = flexMessage.title || reply.title || 'Flex Message';
                                                 replyNode.data.contents = flexMessage.contents;
+                                                replyNode.data.altText = flexMessage.altText || flexMessage.title;
+                                                replyNode.data.buttons = this.extractFlexButtons(flexMessage.contents); // 右側「Flex 按鈕」清單、展開都靠它
                                                 replyNode.data.label = `📱 ${flexMessage.title || 'Flex Message'}`;
 
                                                 // 重新渲染以顯示 Flex 內容
@@ -6538,6 +6570,33 @@ export class FlowDesigner {
         );
     }
 
+    /** 把這個 Rich Menu 節點連出去的線拆掉，並刪掉它自己展開出來、現在沒人連的節點（你自己放的不刪） */
+    _clearRichmenuExpansion(node, { dropConnected = false } = {}) {
+        const outgoing = this.edges.filter(e => e.source === node.id);
+        const formerTargets = new Set(outgoing.map(e => e.target));
+        const removeEdgeDom = (edge) => {
+            if (edge._abortController) edge._abortController.abort();
+            for (const el of this.svgLayer.querySelectorAll(`[id="${edge.id}"], circle[data-edge-id="${edge.id}"], circle[data-edge-retarget="${edge.id}"]`)) el.remove();
+        };
+        outgoing.forEach(removeEdgeDom);
+        this.edges = this.edges.filter(e => e.source !== node.id);
+
+        const autoMade = (n) => n && n.type !== NodeTypes.RICHMENU && typeof n.data?.label === 'string' && /^(🔘|🔄|🗺️) \d+ - /.test(n.data.label);
+        // 這個選單展開出來的節點（含之前改接時被斷開的），重設後沒有任何連線就刪掉
+        const orphanIds = this.nodes.filter(n => {
+            if (!autoMade(n)) return false;
+            if (!formerTargets.has(n.id) && n.data.expandedFrom !== node.id) return false;
+            if (dropConnected) return true; // 換選單：舊按鈕節點一律清掉（它後面接的 Flex／關鍵字等你自己的節點留著，只斷線）
+            return !this.edges.some(e => (e.source === n.id && !this.nodes.find(t => t.id === e.target && t.type === NodeTypes.RICHMENU)) || e.target === n.id);
+        }).map(n => n.id);
+        // 被刪的 Menu Switch 節點若還連著目標選單，也一起清掉那條線
+        const switchEdges = this.edges.filter(e => orphanIds.includes(e.source));
+        switchEdges.forEach(removeEdgeDom);
+        this.edges = this.edges.filter(e => !orphanIds.includes(e.source) && !orphanIds.includes(e.target));
+        this.nodes = this.nodes.filter(n => !orphanIds.includes(n.id));
+        orphanIds.forEach(id => { const el = document.getElementById(id); if (el) el.remove(); });
+    }
+
     async _executeResetRichmenu(node) {
         showLoader('讀取目前的 Rich Menu...');
         let details = null;
@@ -6554,28 +6613,7 @@ export class FlowDesigner {
         if (details.imageUrl) node.data.imageUrl = details.imageUrl;
 
         this.pushHistory();
-        const outgoing = this.edges.filter(e => e.source === node.id);
-        const formerTargets = new Set(outgoing.map(e => e.target));
-        const removeEdgeDom = (edge) => {
-            if (edge._abortController) edge._abortController.abort();
-            for (const el of this.svgLayer.querySelectorAll(`[id="${edge.id}"], circle[data-edge-id="${edge.id}"], circle[data-edge-retarget="${edge.id}"]`)) el.remove();
-        };
-        outgoing.forEach(removeEdgeDom);
-        this.edges = this.edges.filter(e => e.source !== node.id);
-
-        const autoMade = (n) => n && n.type !== NodeTypes.RICHMENU && typeof n.data?.label === 'string' && /^(🔘|🔄|🗺️) \d+ - /.test(n.data.label);
-        // 這個選單展開出來的節點（含之前改接時被斷開的），重設後沒有任何連線就刪掉
-        const orphanIds = this.nodes.filter(n => {
-            if (!autoMade(n)) return false;
-            if (!formerTargets.has(n.id) && n.data.expandedFrom !== node.id) return false;
-            return !this.edges.some(e => (e.source === n.id && !this.nodes.find(t => t.id === e.target && t.type === NodeTypes.RICHMENU)) || e.target === n.id);
-        }).map(n => n.id);
-        // 被刪的 Menu Switch 節點若還連著目標選單，也一起清掉那條線
-        const switchEdges = this.edges.filter(e => orphanIds.includes(e.source));
-        switchEdges.forEach(removeEdgeDom);
-        this.edges = this.edges.filter(e => !orphanIds.includes(e.source) && !orphanIds.includes(e.target));
-        this.nodes = this.nodes.filter(n => !orphanIds.includes(n.id));
-        orphanIds.forEach(id => { const el = document.getElementById(id); if (el) el.remove(); });
+        this._clearRichmenuExpansion(node);
 
         node.data.buttons = details.buttons;
         node.data.name = details.name;
