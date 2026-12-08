@@ -364,7 +364,7 @@ export class FlowNodeAdapter {
     static async openRichmenuSelector(node, onSave) {
         const list = await dataLoader.loadRichmenus();
         if (list.length === 0) {
-            toast.warning('尚未建立任何 Richmenu，請先前往 Richmenu 管理新增');
+            toast.warning('尚未建立任何 Richmenu，請先到「圖文選單（Rich Menu）」新增');
             return;
         }
 
@@ -387,7 +387,7 @@ export class FlowNodeAdapter {
     static async openFlexSelector(node, onSave) {
         const list = await dataLoader.loadFlexMessages();
         if (list.length === 0) {
-            toast.warning('尚未建立任何 Flex Message，請先前往 Flex Message 管理新增');
+            toast.warning('尚未建立任何 Flex Message，請先到「素材庫 → Flex」新增');
             return;
         }
 

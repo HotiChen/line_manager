@@ -345,7 +345,7 @@ export function actionForFlowNode(node, { aliases = [] } = {}) {
     }
     case 'richmenu': {
       const alias = (Array.isArray(aliases) ? aliases : []).find(a => a && a.richMenuId === d.richmenuId);
-      if (!alias) return { error: '目標選單沒有別名（alias），請先到 Richmenu 管理幫它設定別名' };
+      if (!alias) return { error: '目標選單沒有別名（alias），請先到「圖文選單（Rich Menu）」幫它設定別名' };
       return { action: { type: 'richmenuswitch', richMenuAliasId: alias.richMenuAliasId, data: `switch_to_${alias.richMenuAliasId}`, label: clipLabel(d.name, '切換選單') } };
     }
     case 'postback': {
