@@ -83,3 +83,11 @@ describe('layoutFlow：細節', () => {
         assert.ok(p.q.y < p.p.y);
     });
 });
+
+describe('layoutFlow：起點', () => {
+    it('第一個節點在 (0, 0)', () => {
+        const p = layoutFlow([n('a'), n('b')], [e('a', 'b', 10)], { a: S(100, 50), b: S(100, 50) });
+        assert.deepEqual(p.a, { x: 0, y: 0 });
+        assert.ok(p.b.y >= 0);
+    });
+});

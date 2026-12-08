@@ -12,7 +12,7 @@
 const COL_GAP = 140;
 const ROW_GAP = 28;
 const ROOT_GAP = 60;
-const ORIGIN = { x: 60, y: 60 };
+const ORIGIN = { x: 0, y: 0 }; // 內容從畫布左上角開始（整理後畫面也對齊左上角）
 
 /**
  * @param {{id:string, type?:string}[]} nodes

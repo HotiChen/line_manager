@@ -113,3 +113,12 @@ describe('Flex Carousel 長條型節點', () => {
         assert.match(css, /\.flex-wide \.LySlider \{\s*overflow: visible;/);
     });
 });
+
+describe('整理後左上角對齊', () => {
+    it('整理版面用 topLeft：捲動到內容左上角，並提示怎麼框選一批節點', () => {
+        assert.match(fd, /fitScreen\(\{ topLeft = false \} = \{\}\) \{/);
+        assert.match(fd, /this\.container\.scrollLeft = minX \* this\.canvasZoom;\s*this\.container\.scrollTop = minY \* this\.canvasZoom;/);
+        assert.match(fd, /this\.fitScreen\(\{ topLeft: true \}\);/);
+        assert.match(fd, /按住 Alt（Mac 是 Option）/);
+    });
+});
