@@ -68,6 +68,17 @@ function fdInvoke(el, method, event) {
     if (target && typeof target[method] === 'function') target[method](...fdArgs(el, event));
 }
 
+/** 沒有任何視窗開著卻留下灰幕時清掉，否則整頁點不了（看起來像 not active） */
+function clearStaleBackdrop() {
+    setTimeout(() => {
+        if (document.querySelector('.modal.show')) return;
+        document.querySelectorAll('.modal-backdrop').forEach(el => el.remove());
+        document.body.classList.remove('modal-open');
+        document.body.style.removeProperty('overflow');
+        document.body.style.removeProperty('padding-right');
+    }, 400);
+}
+
 export function installFlowEventBridge(doc = document) {
     if (doc.__fdBridgeInstalled) return;
     doc.__fdBridgeInstalled = true;
@@ -790,6 +801,8 @@ export class FlowDesigner {
             if (e.key === 'Delete' && this.selectedNode) {
                 // 忽略在輸入框中的按鍵
                 if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+                // 有視窗開著（畫框、寫回…）時不刪節點：確認框疊在別的視窗上，關掉後灰幕會卡住整頁
+                if (document.querySelector('.modal.show')) return;
                 
                 this.deleteNode(this.selectedNode);
             }
@@ -5694,8 +5707,9 @@ export class FlowDesigner {
         modalTitle.textContent = title;
         setInnerHTML(modalBody, `<p class="mb-0">${message}</p>`);
 
-        // 建立 Bootstrap Modal 實例
-        const bsModal = new bootstrap.Modal(modal);
+        // 同一個元素只用一個 Modal 實例（每次 new 會留下舊實例，灰幕關不乾淨）
+        const bsModal = bootstrap.Modal.getOrCreateInstance(modal);
+        modal.addEventListener('hidden.bs.modal', clearStaleBackdrop, { once: true });
 
         // 移除舊的事件監聽器（如果有）
         const newConfirmBtn = confirmBtn.cloneNode(true);
@@ -7086,6 +7100,8 @@ export async function pageInit() {
         return;
     }
 
+    // 開頁要等 LIFF、帳號、各種資料，這段時間畫面是空的，先顯示載入中（結束一定收掉）
+    showLoader('流程設計器載入中...');
     try {
         // LIFF 初始化（取得 Bearer token 供 API 使用）
         // ⚠️ 注意：此頁從主頁以新分頁開啟，不可呼叫 liff.login()（會重定向離開本頁）。
@@ -7143,6 +7159,8 @@ export async function pageInit() {
     } catch (error) {
         console.error('❌ [Flow Designer] 初始化失敗:', error);
         window._flowDesignerInitialized = false;
+    } finally {
+        hideLoader();
     }
 }
 
