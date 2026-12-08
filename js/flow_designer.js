@@ -3287,8 +3287,9 @@ export class FlowDesigner {
      * 找得到點（圖載入完才有）就回畫布座標，找不到回 null，呼叫端退回節點右邊中間。
      */
     outputDotPoint(sourceNode, sourceElement, sourceHandle) {
-        if (!sourceHandle || !/^(button|action)_\d+$/.test(sourceHandle)) return null;
-        const dot = sourceElement.querySelector(`[data-output="${sourceHandle}"]`);
+        if (!sourceHandle || !/^(button|btn|action)_\d+$/.test(sourceHandle)) return null;
+        const handle = String(sourceHandle).replace(/^btn_/, 'button_'); // 舊存檔的 btn_N 就是 button_N
+        const dot = sourceElement.querySelector(`[data-output="${handle}"]`);
         if (!dot) return null;
         const d = dot.getBoundingClientRect();
         const n = sourceElement.getBoundingClientRect();

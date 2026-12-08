@@ -51,8 +51,9 @@ describe('線從 Rich Menu／Imagemap 圖上那一格出發', () => {
     it('起點找得到格子的連接點就用它，找不到才退回節點右邊', () => {
         assert.match(fd, /edgeEndpoints\(sourceNode, targetNode, sourceElement, targetElement, sourceHandle\) \{\s*const dot = this\.outputDotPoint\(sourceNode, sourceElement, sourceHandle\);/);
         assert.match(fd, /startX: dot \? dot\.x : /);
-        assert.match(fd, /\^\(button\|action\)_\\d\+\$/);
-        assert.match(fd, /querySelector\(`\[data-output="\$\{sourceHandle\}"\]`\)/);
+        assert.match(fd, /\^\(button\|btn\|action\)_\\d\+\$/);
+        assert.match(fd, /replace\(\/\^btn_\/, 'button_'\)/);
+        assert.ok(fd.includes('querySelector(`[data-output="${handle}"]`)'));
     });
     it('三個算線的地方都帶 sourceHandle', () => {
         assert.equal((fd.match(/edgeEndpoints\(sourceNode, targetNode, sourceElement, targetElement, edge\.sourceHandle\)/g) || []).length, 3);
