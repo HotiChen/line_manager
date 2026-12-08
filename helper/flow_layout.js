@@ -17,10 +17,13 @@ const ORIGIN = { x: 0, y: 0 }; // 內容從畫布左上角開始（整理後畫�
 const UNDER_GAP = 50;   // Flex 底下那塊離 Flex 的距離
 const UNDER_ROW = 20;   // 同一張 bubble 底下，節點上下的間距
 const UNDER_COL = 16;   // 相鄰 bubble 的節點左右最少間距
+const UNDER_STEP = 22;  // 同一張 bubble 底下，越下面的節點往左退多少（線從右邊的紅點出發，才不會穿過上面的節點）
+const UNDER_LEAD = 10;  // 最上面那個節點離 bubble 右緣的距離
 
 /**
- * Flex 連出去的節點：排在自己那張 bubble 的正下方（同一張的疊起來）。
- * items: {id, bubble, colX（bubble 左緣離 Flex 左緣）, offY（排序用）, w, h}
+ * Flex 連出去的節點：排在自己那張 bubble 的底下，同一張的由上到下疊成階梯（越下面越靠左），
+ * 線從按鈕右邊的紅點出發，就不會穿過上面的節點。每張 bubble 一組，組與組不重疊。
+ * items: {id, bubble, colX（bubble 左緣離 Flex 左緣）, colW（bubble 寬）, offY（排序用）, w, h}
  * @returns {{pos: Record<string,{x:number,y:number}>, width:number, height:number}} width／height 是整塊（含 Flex 本身寬度以外的延伸、Flex 底下的高度）
  */
 export function placeUnderBubbles(parent, parentSize, items) {
@@ -34,14 +37,22 @@ export function placeUnderBubbles(parent, parentSize, items) {
     let prevRight = -Infinity, maxRight = parent.x + parentSize.w, maxBottom = top;
     for (const b of [...groups.keys()].sort((a, c) => a - c)) {
         const g = groups.get(b).sort((a, c) => (a.offY ?? 0) - (c.offY ?? 0));
-        const x = Math.round(Math.max(parent.x + (g[0].colX || 0), prevRight + UNDER_COL));
+        const colX = g[0].colX || 0;
+        const colW = g[0].colW || 260;
+        const n = g.length;
+        // 階梯最左邊（最下面那個）；最上面那個在 bubble 右緣外一點
+        let left = parent.x + colX + colW + UNDER_LEAD - (n - 1) * UNDER_STEP;
+        left = Math.max(left, prevRight + UNDER_COL, parent.x);
         let y = top;
-        for (const it of g) {
+        let right = left;
+        g.forEach((it, k) => {
+            const x = Math.round(left + (n - 1 - k) * UNDER_STEP);
             pos[it.id] = { x, y: Math.round(y) };
             y += it.h + UNDER_ROW;
             maxBottom = Math.max(maxBottom, y - UNDER_ROW);
-        }
-        prevRight = x + Math.max(...g.map(it => it.w));
+            right = Math.max(right, x + it.w);
+        });
+        prevRight = right;
         maxRight = Math.max(maxRight, prevRight);
     }
     return { pos, width: maxRight - parent.x, height: maxBottom - (parent.y + parentSize.h) };
@@ -49,7 +60,7 @@ export function placeUnderBubbles(parent, parentSize, items) {
 
 /**
  * @param {{id:string, type?:string}[]} nodes
- * @param {{source:string, target:string, srcOffsetY?:number, srcOffsetX?:number, srcBubble?:number, colX?:number}[]} edges  srcOffsetY／X = 線的起點離來源節點上緣／左緣多少；srcBubble／colX = Flex 按鈕在第幾張 bubble、那張 bubble 左緣離節點左緣多少
+ * @param {{source:string, target:string, srcOffsetY?:number, srcOffsetX?:number, srcBubble?:number, colX?:number, colW?:number}[]} edges  srcOffsetY／X = 線的起點離來源節點上緣／左緣多少；srcBubble／colX = Flex 按鈕在第幾張 bubble、那張 bubble 左緣離節點左緣多少
  * @param {Record<string,{w:number,h:number}>} sizes  節點在畫布上的尺寸
  * @returns {Record<string,{x:number,y:number}>}
  */
@@ -111,7 +122,7 @@ export function layoutFlow(nodes, edges, sizes) {
         if (typeOf.get(e0.source) === 'message_flex' && Number.isInteger(e0.srcBubble)) attachedEdge.set(id, e0);
     }
     const attachedOf = (flexId) => [...attachedEdge.entries()].filter(([, e0]) => e0.source === flexId).map(([id, e0]) => ({
-        id, bubble: e0.srcBubble, colX: e0.colX || 0, offY: e0.srcOffsetY, w: size(id).w, h: size(id).h,
+        id, bubble: e0.srcBubble, colX: e0.colX || 0, colW: e0.colW, offY: e0.srcOffsetY, w: size(id).w, h: size(id).h,
     }));
 
     const pos = {};

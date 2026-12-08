@@ -114,14 +114,20 @@ describe('Flex 的按鈕節點排在自己那張 bubble 底下', () => {
         edges: [fe('a', 0, 0), fe('b', 1, 280), fe('c', 1, 280, 140)],
         sizes: { f: S(560, 300), a: S(200, 90), b: S(200, 90), c: S(200, 90) },
     });
-    it('在 Flex 下方，x 對齊各自的 bubble', () => {
+    it('在 Flex 下方；單一按鈕的節點在自己 bubble 右緣外一點', () => {
         const { nodes, edges, sizes } = base();
+        edges.forEach(e => { e.colW = 260; });
         const p = layoutFlow(nodes, edges, sizes);
         for (const id of ['a', 'b', 'c']) assert.ok(p[id].y >= p.f.y + 300, id);
-        assert.equal(p.a.x, p.f.x);
-        assert.equal(p.b.x, p.f.x + 280);
-        assert.equal(p.c.x, p.b.x);          // 同一張 bubble 的疊在一起
-        assert.ok(p.c.y >= p.b.y + 90);
+        assert.equal(p.a.x, p.f.x + 0 + 260 + 10);      // bubble 0 只有一顆
+    });
+    it('同一張 bubble 的由上到下排成階梯：越下面越靠左，最上面那個在 bubble 右緣外', () => {
+        const { nodes, edges, sizes } = base();
+        edges.forEach(e => { e.colW = 260; });
+        const p = layoutFlow(nodes, edges, sizes);
+        assert.ok(p.c.y > p.b.y);
+        assert.equal(p.b.x, p.f.x + 280 + 260 + 10);    // 第 1 張的最上面一個
+        assert.equal(p.b.x - p.c.x, 22);
     });
     it('bubble 太窄放不下節點時，往右推不重疊', () => {
         const { nodes, edges, sizes } = base();

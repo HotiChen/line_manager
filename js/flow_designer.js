@@ -4178,7 +4178,7 @@ export class FlowDesigner {
             flexNode.data.buttons.forEach((b, idx) => {
                 if (!b.action || b.action.type === 'none') return;
                 const info = flexEl ? this.flexBubbleInfo(flexNode, flexEl, `button_${idx}`) : null;
-                items.push({ id: String(idx), bubble: info ? info.srcBubble : (b.bubble || 0), colX: info ? info.colX : 0, offY: idx, ...EST });
+                items.push({ id: String(idx), bubble: info ? info.srcBubble : (b.bubble || 0), colX: info ? info.colX : 0, colW: info ? info.colW : 260, offY: idx, ...EST });
             });
             const placed = placeUnderBubbles(
                 flexNode.position,
@@ -4983,7 +4983,7 @@ export class FlowDesigner {
     }
 
     /**
-     * Flex 節點的某顆按鈕：在第幾張 bubble、那張 bubble 左緣離節點左緣多少（畫布座標）。
+     * Flex 節點的某顆按鈕：在第幾張 bubble、那張 bubble 左緣離節點左緣多少、寬多少（畫布座標）。
      * 不是 Flex、或找不到畫面上的按鈕就回 null。
      */
     flexBubbleInfo(node, element, handle) {
@@ -4995,7 +4995,8 @@ export class FlowDesigner {
         const item = dot && dot.closest('.lyItem');
         const zoom = this.canvasZoom || 1;
         const colX = item ? (item.getBoundingClientRect().left - element.getBoundingClientRect().left) / zoom : 0;
-        return { srcBubble: btn.bubble, colX: Math.max(0, Math.round(colX)) };
+        const colW = item ? item.getBoundingClientRect().width / zoom : 260;
+        return { srcBubble: btn.bubble, colX: Math.max(0, Math.round(colX)), colW: Math.round(colW) };
     }
 
     /**
