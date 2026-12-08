@@ -101,8 +101,11 @@ describe('四個編輯器存檔成功時都會通知', () => {
         assert.match(fb, /showNotification\("✅ 已儲存", "success"\);\s*notifyEmbedSaved\('flex'\);\s*\} else if \(r\.status === 'reload'\)/);
         assert.equal(fb.match(/notifyEmbedSaved\('flex'\)/g).length, 3);
     });
-    it('Imagemap：result.success 才通知', () => {
-        assert.match(read('js/imagemap_builder.js'), /if \(result\.success\) \{\s*toast\.success\([^\n]*\n\s*notifyEmbedSaved\('imagemap'\);/);
+    it('Imagemap：一筆存好（或刪除）之後；載入對方版本不算', () => {
+        const im = read('js/imagemap_builder.js');
+        assert.match(im, /toast\.success\('✅ 已儲存'\);\s*notifyEmbedSaved\('imagemap'\);\s*\} else if \(r\.status === 'reload'\)/);
+        assert.match(im, /toast\.success\('已刪除'\);\s*notifyEmbedSaved\('imagemap'\);\s*\} else if \(r\.status === 'reload'\)/);
+        assert.equal(im.match(/notifyEmbedSaved\('imagemap'\)/g).length, 2);
     });
     it('Quick Reply：後端存成功才通知（失敗只存本地，不算）', () => {
         assert.match(read('js/quick_reply_builder.js'), /\}\);\s*notifyEmbedSaved\('quickreply'\);\s*\} catch \(error\) \{\s*console\.warn\('後端儲存失敗/);

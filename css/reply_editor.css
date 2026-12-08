@@ -68,3 +68,31 @@
   .re-phone { min-height: 300px; }
   .lm-embedded-editor { padding: 0; }
 }
+
+/* 圖文訊息編輯器（js/imagemap_builder.js，Tim 2026-12-08 第 4 步） */
+.im-empty { background: #f1f5f9; border: 1px dashed #94a3b8; border-radius: 12px; padding: 60px 16px; text-align: center; }
+.im-stage { position: relative; max-width: 520px; margin: 0 auto; user-select: none; touch-action: none; background: #e2e8f0; }
+.im-stage img { display: block; width: 100%; height: auto; pointer-events: none; }
+.im-areas { position: absolute; inset: 0; cursor: crosshair; }
+.im-area {
+  position: absolute;
+  border: 2px solid rgba(13, 110, 253, .9);
+  background: rgba(13, 110, 253, .18);
+  cursor: move;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.im-area.im-bad { border-color: #dc3545; background: rgba(220, 53, 69, .2); }
+.im-area.im-selected { border-color: #f97316; background: rgba(249, 115, 22, .22); box-shadow: 0 0 0 3px rgba(249, 115, 22, .3); z-index: 2; }
+.im-area-num { background: rgba(13, 110, 253, .9); color: #fff; font-size: 12px; line-height: 1; padding: 3px 5px; border-bottom-right-radius: 4px; }
+.im-area.im-selected .im-area-num { background: #f97316; }
+.im-area.im-bad .im-area-num { background: #dc3545; }
+.im-handle { position: absolute; right: -7px; bottom: -7px; width: 14px; height: 14px; background: #fff; border: 2px solid #f97316; border-radius: 3px; cursor: nwse-resize; }
+.im-draft { position: absolute; border: 2px dashed #f97316; background: rgba(249, 115, 22, .12); pointer-events: none; }
+.im-area-list { max-height: 26vh; overflow-y: auto; }
+.im-area-list .list-group-item { font-size: 12.5px; padding: 4px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.im-area-list .list-group-item.im-active { background: #fff7ed; box-shadow: inset 3px 0 0 #f97316; }
+.im-area-panel:empty { display: none; }
+.im-area-panel { border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; background: #fff; }
+.im-thumb { width: 48px; height: 48px; object-fit: cover; border-radius: 6px; background: #e2e8f0; flex: 0 0 auto; }
