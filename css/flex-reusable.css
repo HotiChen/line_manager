@@ -1324,3 +1324,16 @@
 .flex-preview-wrapper .MdBx.hr > div + div {
   margin-left: 8px;
 }
+/* Flow 設計器的 Carousel 節點：長條型，卡片攤開不捲動 */
+.flex-preview-wrapper.flex-wide .LySlider {
+  overflow: visible;
+}
+.flex-preview-wrapper.flex-wide .LySlider .lyInner {
+  width: max-content;
+}
+.flex-preview-wrapper.flex-wide .LySlider .lyItem {
+  width: 260px;
+}
+.flex-preview-wrapper.flex-wide .chatbox {
+  width: max-content;
+}

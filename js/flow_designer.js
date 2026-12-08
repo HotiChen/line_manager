@@ -10,6 +10,7 @@ import { getUserId, setUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
 import { showLoader, hideLoader } from './shared/loader.js';
 import { extractFlexButtons } from '../helper/flex_buttons.js';
+import { layoutFlow } from '../helper/flow_layout.js';
 import { dataLoader } from './flow_designer_data_loader.js';
 import FlowNodeAdapter from './flow_node_adapter.js';
 import { ApiClient as api } from '../helper/api.client.js';
@@ -972,6 +973,10 @@ export class FlowDesigner {
         };
         menu.appendChild(fitScreenItem);
 
+        const layoutItem = this._contextMenuItem('bi-diagram-3', '#2980b9', '整理版面');
+        layoutItem.onclick = () => { menu.remove(); this.autoLayout(); };
+        menu.appendChild(layoutItem);
+
         // 分隔線
         const viewDivider = document.createElement('div');
         viewDivider.className = 'context-menu-divider';
@@ -1319,8 +1324,9 @@ export class FlowDesigner {
         } else if (node.type === NodeTypes.MESSAGE_FLEX && node.data.contents) {
             // Flex Message 需要更大的寬度
             if (node.data.contents.type === 'carousel') {
+                // 長條型：所有卡片攤開、不橫向捲動，每顆按鈕的連接點隨時都看得到、線才跟得上（Tim 2026-12-09）
                 baseWidth = 300;
-                maxWidth = 800; // Carousel 可以更寬
+                maxWidth = 'none';
             } else {
                 baseWidth = 250;
                 maxWidth = 300;
@@ -1338,7 +1344,8 @@ export class FlowDesigner {
             border-radius: 8px;
             padding: 12px;
             min-width: ${scaledWidth}px;
-            max-width: ${maxWidth}px;
+            max-width: ${typeof maxWidth === 'number' ? `${maxWidth}px` : maxWidth};
+            ${maxWidth === 'none' ? 'width: max-content;' : ''}
             cursor: move;
             box-shadow: 0 2px 8px rgba(0,0,0,0.1);
             transform: scale(${node.scale});
@@ -1395,7 +1402,7 @@ export class FlowDesigner {
                     <div style="font-size: 11px; font-weight: bold; color: #495057; margin-bottom: 6px;">
                         ${node.data.title || '未命名'}
                     </div>
-                    <div id="${flexContainerId}" class="flex-preview-wrapper" style="overflow-x: auto; max-width: 100%;"></div>
+                    <div id="${flexContainerId}" class="flex-preview-wrapper${node.data.contents.type === 'carousel' ? ' flex-wide' : ''}" style="${node.data.contents.type === 'carousel' ? '' : 'overflow-x: auto; max-width: 100%;'}"></div>
                 </div>
             `;
 
@@ -4943,6 +4950,47 @@ export class FlowDesigner {
     /**
      * 適應螢幕（顯示所有節點）
      */
+    /**
+     * 整理版面：一層一欄由左到右，節點對齊自己的連出點，同欄照連出點高度排，連線大多不交叉（helper/flow_layout.js）。
+     * 會改所有節點的位置，所以先記一筆歷史，Ctrl+Z 可以還原。
+     */
+    autoLayout() {
+        if (this.nodes.length < 2) {
+            toast.warning('節點太少，不用整理');
+            return;
+        }
+        const zoom = this.canvasZoom || 1;
+        const sizes = {};
+        for (const n of this.nodes) {
+            const el = document.getElementById(n.id);
+            if (!el) continue;
+            const r = el.getBoundingClientRect();
+            sizes[n.id] = { w: r.width / zoom, h: r.height / zoom };
+        }
+        const edges = this.edges.map(e => {
+            const src = this.nodes.find(n => n.id === e.source);
+            const el = document.getElementById(e.source);
+            const dot = src && el ? this.outputDotPoint(src, el, e.sourceHandle) : null;
+            return { source: e.source, target: e.target, srcOffsetY: dot ? dot.y - (src.position?.y ?? 0) : undefined, srcOffsetX: dot ? dot.x - (src.position?.x ?? 0) : undefined };
+        });
+        const pos = layoutFlow(this.nodes.map(n => ({ id: n.id, type: n.type })), edges, sizes);
+
+        this.pushHistory();
+        for (const n of this.nodes) {
+            const p = pos[n.id];
+            if (!p) continue;
+            n.position = { x: p.x, y: p.y };
+            const el = document.getElementById(n.id);
+            if (el) { el.style.left = `${p.x}px`; el.style.top = `${p.y}px`; }
+        }
+        this.nodes.forEach(n => this.updateConnectedEdges(n.id));
+        this.pushHistory(); // 再記一筆整理後的狀態：undo 是退回上一筆，這樣一次就回到整理前
+        this.updateMinimap();
+        this.saveToLocalStorage();
+        this.fitScreen();
+        toast.success('已整理版面（不滿意按 Ctrl+Z 還原）');
+    }
+
     fitScreen() {
         if (this.nodes.length === 0) {
             toast.warning('沒有節點可顯示');

@@ -1,0 +1,85 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { layoutFlow } from '../../helper/flow_layout.js';
+
+const n = (id, type = 'x') => ({ id, type });
+const e = (source, target, srcOffsetY) => ({ source, target, srcOffsetY });
+const S = (w, h) => ({ w, h });
+
+describe('layoutFlow', () => {
+    it('一層一欄，左到右', () => {
+        const p = layoutFlow([n('m', 'richmenu'), n('a'), n('b')], [e('m', 'a', 20), e('a', 'b', 20)], { m: S(300, 200), a: S(200, 80), b: S(200, 80) });
+        assert.ok(p.m.x < p.a.x && p.a.x < p.b.x);
+        assert.equal(p.a.x, p.m.x + 300 + 140);
+    });
+    it('同一欄照來源點的高度由上到下排（線不交叉），即使陣列順序相反', () => {
+        const nodes = [n('m', 'richmenu'), n('low'), n('high')];
+        const p = layoutFlow(nodes, [e('m', 'low', 150), e('m', 'high', 30)], { m: S(300, 200), low: S(200, 60), high: S(200, 60) });
+        assert.ok(p.high.y < p.low.y);
+    });
+    it('節點對齊自己的起點（起點高度 − 自己的一半）', () => {
+        const p = layoutFlow([n('m', 'richmenu'), n('a')], [e('m', 'a', 150)], { m: S(300, 200), a: S(200, 60) });
+        assert.equal(p.a.y, p.m.y + 150 - 30);
+    });
+    it('擋到前一個就往下推、不重疊', () => {
+        const p = layoutFlow([n('m', 'richmenu'), n('tall'), n('b')], [e('m', 'tall', 20), e('m', 'b', 40)], { m: S(300, 200), tall: S(200, 300), b: S(200, 60) });
+        assert.ok(p.b.y >= p.tall.y + 300 + 28);
+    });
+    it('回頭的線不參與分層（兩個選單互切不會亂）', () => {
+        const nodes = [n('m1', 'richmenu'), n('sw'), n('m2', 'richmenu'), n('sw2')];
+        const p = layoutFlow(nodes, [e('m1', 'sw', 10), e('sw', 'm2', 10), e('m2', 'sw2', 10), e('sw2', 'm1', 10)], {});
+        assert.ok(p.m1.x < p.sw.x && p.sw.x < p.m2.x && p.m2.x < p.sw2.x);
+    });
+    it('沒有任何線的節點全放第 0 欄，往下排不重疊', () => {
+        const p = layoutFlow([n('a'), n('b')], [], { a: S(100, 50), b: S(100, 50) });
+        assert.equal(p.a.x, p.b.x);
+        assert.ok(p.b.y >= p.a.y + 50);
+    });
+    it('兩條線連同一個節點：取起點平均', () => {
+        const p = layoutFlow([n('m', 'richmenu'), n('t')], [e('m', 't', 40), e('m', 't', 100)], { m: S(300, 200), t: S(200, 60) });
+        assert.equal(p.t.y, p.m.y + 70 - 30);
+    });
+    it('指到不存在的節點、連自己的線會被忽略', () => {
+        const p = layoutFlow([n('a')], [e('a', 'zzz', 0), e('a', 'a', 0)], {});
+        assert.deepEqual(Object.keys(p), ['a']);
+    });
+    it('Rich Menu 優先當起點：它在最左，即使陣列裡排在後面', () => {
+        const p = layoutFlow([n('t'), n('m', 'richmenu')], [e('m', 't', 10)], {});
+        assert.ok(p.m.x < p.t.x);
+    });
+    it('三層（Rich Menu → 關鍵字 → 文字）依序往右', () => {
+        const p = layoutFlow([n('m', 'richmenu'), n('k', 'keyword'), n('t')], [e('m', 'k', 10), e('k', 't', 10)], {});
+        assert.ok(p.m.x < p.k.x && p.k.x < p.t.x);
+    });
+});
+
+describe('layoutFlow：同一排的連出點', () => {
+    it('高度差在 8px 內時越右邊的排越上面（左邊的線要橫過右邊的按鈕）', () => {
+        const p = layoutFlow([n('m', 'flex'), n('L'), n('R')], [
+            { source: 'm', target: 'L', srcOffsetY: 100, srcOffsetX: 50 },
+            { source: 'm', target: 'R', srcOffsetY: 103, srcOffsetX: 400 },
+        ], { m: S(500, 200), L: S(100, 40), R: S(100, 40) });
+        assert.ok(p.R.y < p.L.y);
+    });
+    it('不同排（差超過 8px）仍以高度為先', () => {
+        const p = layoutFlow([n('m', 'flex'), n('up'), n('down')], [
+            { source: 'm', target: 'up', srcOffsetY: 60, srcOffsetX: 10 },
+            { source: 'm', target: 'down', srcOffsetY: 160, srcOffsetX: 400 },
+        ], { m: S(500, 200), up: S(100, 40), down: S(100, 40) });
+        assert.ok(p.up.y < p.down.y);
+    });
+});
+
+describe('layoutFlow：細節', () => {
+    it('第 0 欄的節點之間隔 60', () => {
+        const p = layoutFlow([n('a'), n('b')], [], { a: S(100, 50), b: S(100, 50) });
+        assert.equal(p.b.y - p.a.y, 50 + 60);
+    });
+    it('同一排、同樣的 x：高度小的在上', () => {
+        const p = layoutFlow([n('m', 'flex'), n('p'), n('q')], [
+            { source: 'm', target: 'p', srcOffsetY: 103, srcOffsetX: 50 },
+            { source: 'm', target: 'q', srcOffsetY: 100, srcOffsetX: 50 },
+        ], { m: S(500, 200), p: S(100, 40), q: S(100, 40) });
+        assert.ok(p.q.y < p.p.y);
+    });
+});

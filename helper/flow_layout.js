@@ -1,0 +1,108 @@
+/**
+ * Flow 設計器「整理版面」的純計算（不碰 DOM）。
+ *
+ * 一層一欄由左到右排：沒人連進來的（Rich Menu、關鍵字）在最左邊，它連出去的在下一欄，依此類推。
+ * 每欄的節點照「連進來那條線的起點高度」由上到下排，所以一對多的樹狀連線不會交叉；
+ * 節點盡量對齊起點（Rich Menu 圖上的紅點、Flex 的按鈕），擋到前一個就往下推。
+ * 回頭的線（例如 Menu Switch 切回前一個選單）不參與分層，不然會形成環。
+ *
+ * 做不到的：多個框連同一節點、回頭線、線穿過自己那張圖——這些交叉無法避免。
+ */
+
+const COL_GAP = 140;
+const ROW_GAP = 28;
+const ROOT_GAP = 60;
+const ORIGIN = { x: 60, y: 60 };
+
+/**
+ * @param {{id:string, type?:string}[]} nodes
+ * @param {{source:string, target:string, srcOffsetY?:number, srcOffsetX?:number}[]} edges  srcOffsetY／X = 線的起點離來源節點上緣／左緣多少
+ * @param {Record<string,{w:number,h:number}>} sizes  節點在畫布上的尺寸
+ * @returns {Record<string,{x:number,y:number}>}
+ */
+export function layoutFlow(nodes, edges, sizes) {
+    const ids = nodes.map(n => n.id);
+    const idSet = new Set(ids);
+    const typeOf = new Map(nodes.map(n => [n.id, n.type]));
+    const size = (id) => sizes[id] || { w: 200, h: 100 };
+    const live = edges.filter(e => idSet.has(e.source) && idSet.has(e.target) && e.source !== e.target);
+
+    const out = new Map(ids.map(id => [id, []]));
+    for (const e of live) out.get(e.source).push(e);
+
+    // DFS 找回頭的線。起點優先選觸發類（Rich Menu、關鍵字），其次沒人連進來的，最後才是剩下的
+    const indeg = new Map(ids.map(id => [id, 0]));
+    for (const e of live) indeg.set(e.target, indeg.get(e.target) + 1);
+    const rank = (id) => (['richmenu', 'keyword'].includes(typeOf.get(id)) ? 0 : indeg.get(id) === 0 ? 1 : 2);
+    const startOrder = [...ids].sort((a, b) => rank(a) - rank(b) || ids.indexOf(a) - ids.indexOf(b));
+
+    const state = new Map(); // 1 = 走訪中, 2 = 走完
+    const back = new Set();
+    const dfs = (id) => {
+        state.set(id, 1);
+        for (const e of out.get(id)) {
+            const s = state.get(e.target);
+            if (s === 1) back.add(e);
+            else if (!s) dfs(e.target);
+        }
+        state.set(id, 2);
+    };
+    for (const id of startOrder) if (!state.get(id)) dfs(id);
+
+    const fwd = live.filter(e => !back.has(e));
+    const inc = new Map(ids.map(id => [id, []]));
+    for (const e of fwd) inc.get(e.target).push(e);
+
+    // 分層：最長路徑。沒有連進來的前向線 = 第 0 層
+    const layer = new Map();
+    const depth = (id, seen = new Set()) => {
+        if (layer.has(id)) return layer.get(id);
+        if (seen.has(id)) return 0;
+        seen.add(id);
+        let d = 0;
+        for (const e of inc.get(id)) d = Math.max(d, depth(e.source, seen) + 1);
+        layer.set(id, d);
+        return d;
+    };
+    ids.forEach(id => depth(id));
+
+    const layers = [];
+    for (const id of ids) (layers[layer.get(id)] = layers[layer.get(id)] || []).push(id);
+
+    const pos = {};
+    let x = ORIGIN.x;
+    layers.forEach((col, li) => {
+        if (!col || !col.length) return;
+        // 想放的高度：對齊連進來那些線的起點（多條取平均），沒有連進來的先照原順序
+        const want = new Map();
+        const wantX = new Map();
+        col.forEach((id, i) => {
+            const ins = inc.get(id);
+            if (!ins.length) { want.set(id, null); return; }
+            const xs = ins.map(e => (Number.isFinite(e.srcOffsetX) ? e.srcOffsetX : 0));
+            wantX.set(id, xs.reduce((a, b) => a + b, 0) / xs.length);
+            const ys = ins.map(e => pos[e.source].y + (Number.isFinite(e.srcOffsetY) ? e.srcOffsetY : size(e.source).h / 2) - size(id).h / 2);
+            want.set(id, ys.reduce((a, b) => a + b, 0) / ys.length);
+        });
+        const ordered = [...col].sort((a, b) => {
+            const wa = want.get(a), wb = want.get(b);
+            if (wa === null && wb === null) return col.indexOf(a) - col.indexOf(b);
+            if (wa === null) return -1;
+            if (wb === null) return 1;
+            // 同一排（高度差在 8px 內，例如 Carousel 各張卡片同一列的按鈕）：越右邊的排越上面。
+            // 左邊的線要橫過右邊的按鈕，這樣排它們才不會互相交叉
+            const ra = Math.round(wa / 8), rb = Math.round(wb / 8);
+            return ra - rb || (wantX.get(b) - wantX.get(a)) || wa - wb || col.indexOf(a) - col.indexOf(b);
+        });
+        let bottom = ORIGIN.y - (li === 0 ? ROOT_GAP : ROW_GAP);
+        for (const id of ordered) {
+            const gap = li === 0 ? ROOT_GAP : ROW_GAP;
+            const w = want.get(id);
+            const y = Math.max(w === null ? bottom + gap : w, bottom + gap, ORIGIN.y);
+            pos[id] = { x, y: Math.round(y) };
+            bottom = y + size(id).h;
+        }
+        x += Math.max(...col.map(id => size(id).w)) + COL_GAP;
+    });
+    return pos;
+}
