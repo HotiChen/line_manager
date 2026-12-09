@@ -126,7 +126,7 @@ describe('整理後放在畫布正中央', () => {
 
 describe('Flex 的按鈕節點排在自己的 bubble 底下', () => {
     it('展開 Flex 與整理版面都用 placeUnderBubbles／flexBubbleInfo', () => {
-        assert.match(fd, /import \{ layoutFlow, centerOn, placeUnderBubbles \} from '\.\.\/helper\/flow_layout\.js'/);
+        assert.match(fd, /import \{ layoutFlow, centerOn, placeUnderBubbles, [^}]*\} from '\.\.\/helper\/flow_layout\.js'/);
         const exp = fd.slice(fd.indexOf('async expandFlexButtons'), fd.indexOf('async expandImagemapButtons'));
         assert.match(exp, /placeUnderBubbles\(/);
         assert.match(exp, /flexBubbleInfo\(flexNode, flexEl,/);
