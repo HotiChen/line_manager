@@ -10,7 +10,7 @@ import { getUserId, setUserId } from '../helper/state.js';
 import { toast } from '../helper/toast.js';
 import { showLoader, hideLoader } from './shared/loader.js';
 import { extractFlexButtons } from '../helper/flex_buttons.js';
-import { layoutFlow, centerOn, placeUnderBubbles } from '../helper/flow_layout.js';
+import { layoutFlow, centerOn, placeUnderBubbles, placeAroundMenu, menuGroupOf } from '../helper/flow_layout.js';
 import { collectOwnedDescendants } from '../helper/flow_delete.js';
 import { highlightSets } from '../helper/flow_highlight.js';
 import { uniqueKeyword, findKeywordByText, keywordFromPostback } from '../helper/flow_keyword.js';
@@ -3951,9 +3951,24 @@ export class FlowDesigner {
 
 
             // 改進的佈局算法：根據按鈕類型分組排列
-            const baseX = richmenuNode.position.x + 400; // 按鈕節點在右側，增加間距
-            const startY = richmenuNode.position.y - 100; // 從 Richmenu 上方開始
-            const verticalGap = 120; // 減小垂直間距使佈局更緊湊
+            // 節點依按鈕所在的排分三群：上排的放選單上方、中排放右邊、下排放下方（和「整理版面」同一套）
+            const rmEl = document.getElementById(richmenuNode.id);
+            const rmRect = rmEl ? rmEl.getBoundingClientRect() : null;
+            const rmZoom = this.canvasZoom || 1;
+            const menuItems = [];
+            richmenuNode.data.buttons.forEach((b, idx) => {
+                if (!b.action || b.action.type === 'none') return;
+                const info = this.menuButtonInfo(richmenuNode, `button_${idx}`);
+                menuItems.push({ id: String(idx), group: info ? info.menuGroup : 'side', order: info ? info.menuOrder : idx, w: 240, h: 110 });
+            });
+            const menuPlaced = placeAroundMenu(
+                richmenuNode.position,
+                { w: rmRect ? rmRect.width / rmZoom : 300, h: rmRect ? rmRect.height / rmZoom : 200 },
+                menuItems,
+            ).pos;
+            const baseX = richmenuNode.position.x + 400; // 找不到位置時的退路
+            const startY = richmenuNode.position.y - 100;
+            const verticalGap = 120;
 
             // 按類型分組
             const buttonsByType = {
@@ -3985,7 +4000,7 @@ export class FlowDesigner {
                     continue;
                 }
 
-                const position = { x: baseX, y: currentY };
+                const position = menuPlaced[String(i)] || { x: baseX, y: currentY };
                 let newNode = null;
                 let keepOwnership = false;
 
@@ -4989,6 +5004,18 @@ export class FlowDesigner {
     }
 
     /**
+     * Richmenu 節點的某顆按鈕在選單的哪一排（top／side／bottom）與排序值。找不到按鈕資料回 null。
+     */
+    menuButtonInfo(node, handle) {
+        if (node.type !== NodeTypes.RICHMENU || !/^(button|btn)_\d+$/.test(String(handle || ''))) return null;
+        const idx = Number(String(handle).replace(/^(button|btn)_/, ''));
+        const b = node.data?.buttons?.[idx]?.bounds;
+        if (!b) return null;
+        const group = menuGroupOf(b, node.data.size);
+        return { menuGroup: group, menuOrder: group === 'side' ? (b.y || 0) * 10000 + (b.x || 0) : (b.x || 0) };
+    }
+
+    /**
      * Flex 節點的某顆按鈕：在第幾張 bubble、那張 bubble 左緣離節點左緣多少、寬多少（畫布座標）。
      * 不是 Flex、或找不到畫面上的按鈕就回 null。
      */
@@ -5026,7 +5053,7 @@ export class FlowDesigner {
             const src = this.nodes.find(n => n.id === e.source);
             const el = document.getElementById(e.source);
             const dot = src && el ? this.outputDotPoint(src, el, e.sourceHandle) : null;
-            const fx = src && el ? this.flexBubbleInfo(src, el, e.sourceHandle) : null;
+            const fx = src && el ? (this.flexBubbleInfo(src, el, e.sourceHandle) || this.menuButtonInfo(src, e.sourceHandle)) : null;
             return { source: e.source, target: e.target, srcOffsetY: dot ? dot.y - (src.position?.y ?? 0) : undefined, srcOffsetX: dot ? dot.x - (src.position?.x ?? 0) : undefined, ...(fx || {}) };
         });
         // 排好的整批放在整張畫布的正中央（畫布 5000×5000，中心 2500），上下左右都有空間可以移動

@@ -165,3 +165,72 @@ describe('Flex 的按鈕節點排在自己那張 bubble 底下', () => {
         assert.ok(p.a.x > p.f.x);
     });
 });
+
+import { placeAroundMenu, menuGroupOf } from '../../helper/flow_layout.js';
+
+describe('menuGroupOf：按鈕在選單的哪一排', () => {
+    const size = { width: 2500, height: 1686 };
+    const at = (y, h) => ({ y, height: h, x: 0, width: 100 });
+    it('上 1/3 → top、下 1/3 → bottom、中間 → side', () => {
+        assert.equal(menuGroupOf(at(0, 421), size), 'top');
+        assert.equal(menuGroupOf(at(500, 400), size), 'side');
+        assert.equal(menuGroupOf(at(1264, 422), size), 'bottom');
+    });
+    it('兩排：上排 top、下排 bottom；單排 → side', () => {
+        const s2 = { width: 2500, height: 843 };
+        assert.equal(menuGroupOf({ x: 0, y: 0, width: 1, height: 421 }, s2), 'top');
+        assert.equal(menuGroupOf({ x: 0, y: 421, width: 1, height: 422 }, s2), 'bottom');
+        assert.equal(menuGroupOf({ x: 0, y: 0, width: 1, height: 843 }, s2), 'side');
+    });
+    it('沒有尺寸／座標 → side', () => {
+        assert.equal(menuGroupOf(null, size), 'side');
+        assert.equal(menuGroupOf({ x: 0, y: 0, width: 1, height: 1 }, null), 'side');
+    });
+});
+
+describe('placeAroundMenu：上／側／下三群', () => {
+    const P = { x: 100, y: 500 }, PS = { w: 300, h: 200 };
+    const it_ = (id, group, order, w = 200, h = 80) => ({ id, group, order, w, h });
+    it('上群在選單上方由左到右、下群在下方、側群在右邊由上到下', () => {
+        const r = placeAroundMenu(P, PS, [it_('t2', 'top', 2), it_('t1', 'top', 1), it_('b1', 'bottom', 1), it_('s2', 'side', 2), it_('s1', 'side', 1)]);
+        assert.ok(r.pos.t1.y + 80 <= P.y && r.pos.t2.y + 80 <= P.y);
+        assert.ok(r.pos.t1.x < r.pos.t2.x);
+        assert.ok(r.pos.b1.y >= P.y + 200);
+        assert.ok(r.pos.s1.x >= P.x + 300 && r.pos.s1.y < r.pos.s2.y);
+    });
+    it('回報上方、下方的高度與整塊寬度', () => {
+        const r = placeAroundMenu(P, PS, [it_('t1', 'top', 1, 200, 80), it_('b1', 'bottom', 1, 200, 120)]);
+        assert.ok(r.top >= 80 && r.bottom >= 120);
+        assert.ok(r.width >= 300);
+    });
+    it('沒有節點就全是 0', () => {
+        const r = placeAroundMenu(P, PS, []);
+        assert.deepEqual([r.top, r.bottom, r.width], [0, 0, 300]);
+    });
+});
+
+describe('layoutFlow：Richmenu 的節點依按鈕所在的排分三群', () => {
+    const me = (target, menuGroup, menuOrder) => ({ source: 'm', target, menuGroup, menuOrder, srcOffsetY: 50 });
+    it('上排的在選單上方、下排的在下方、中排的在右邊', () => {
+        const nodes = [n('m', 'richmenu'), n('t'), n('s'), n('b')];
+        const p = layoutFlow(nodes, [me('t', 'top', 1), me('s', 'side', 1), me('b', 'bottom', 1)], { m: S(300, 200), t: S(200, 80), s: S(200, 80), b: S(200, 80) });
+        assert.ok(p.t.y + 80 <= p.m.y);
+        assert.ok(p.b.y >= p.m.y + 200);
+        assert.ok(p.s.x >= p.m.x + 300);
+    });
+    it('上方的節點不會跑到畫面上方的別人頭上：同一欄上一個節點在下面排', () => {
+        const nodes = [n('m1', 'richmenu'), n('m2', 'richmenu'), n('t1'), n('t2')];
+        const p = layoutFlow(nodes, [{ source: 'm1', target: 't1', menuGroup: 'top', menuOrder: 1 }, { source: 'm2', target: 't2', menuGroup: 'top', menuOrder: 1 }], { m1: S(300, 200), m2: S(300, 200), t1: S(200, 80), t2: S(200, 80) });
+        const [a, b] = p.m1.y < p.m2.y ? [p.m1, p.m2] : [p.m2, p.m1];
+        assert.ok(b.y >= a.y + 200);
+    });
+    it('Richmenu 連到另一個 Richmenu 不算（照一般分層，在右邊一欄）', () => {
+        const p = layoutFlow([n('m', 'richmenu'), n('m2', 'richmenu')], [{ source: 'm', target: 'm2', menuGroup: 'top', menuOrder: 1 }], { m: S(300, 200), m2: S(300, 200) });
+        assert.ok(p.m2.x > p.m.x);
+    });
+    it('側群的下一層（底下節點再往下連）排在整塊右邊', () => {
+        const nodes = [n('m', 'richmenu'), n('s'), n('d')];
+        const p = layoutFlow(nodes, [me('s', 'side', 1), { source: 's', target: 'd', srcOffsetY: 40 }], { m: S(300, 200), s: S(200, 80), d: S(200, 80) });
+        assert.ok(p.d.x >= p.s.x + 200);
+    });
+});

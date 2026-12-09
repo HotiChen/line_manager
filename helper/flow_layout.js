@@ -58,6 +58,53 @@ export function placeUnderBubbles(parent, parentSize, items) {
     return { pos, width: maxRight - parent.x, height: maxBottom - (parent.y + parentSize.h) };
 }
 
+const MENU_GAP = 50;      // 上／下群離選單的距離
+const MENU_SIDE_GAP = 60; // 側群離選單的距離
+const MENU_ROW_GAP = 16;  // 同一群節點的間距
+
+/**
+ * 一顆 Richmenu 按鈕在選單的哪一排：上 1/3 → 'top'，下 1/3 → 'bottom'，其他 → 'side'。
+ * bounds = {x,y,width,height}（選單座標），size = {width,height}（選單尺寸）。
+ */
+export function menuGroupOf(bounds, size) {
+    if (!bounds || !size || !(size.height > 0) || !Number.isFinite(bounds.y) || !Number.isFinite(bounds.height)) return 'side';
+    const yc = (bounds.y + bounds.height / 2) / size.height;
+    if (yc < 1 / 3) return 'top';
+    if (yc > 2 / 3) return 'bottom';
+    return 'side';
+}
+
+/**
+ * Richmenu 連出去的節點分三群：靠近哪一排按鈕就放在哪個方向（上方一列、右邊一欄、下方一列）。
+ * items: {id, group:'top'|'side'|'bottom', order（排序用：上下群用按鈕的 x、側群用 y）, w, h}
+ * @returns {{pos, top:number, bottom:number, width:number}} top／bottom = 選單上方／下方要留的高度；width = 整塊（含選單）寬度
+ */
+export function placeAroundMenu(parent, parentSize, items) {
+    const by = (g) => items.filter(it => it.group === g).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const pos = {};
+    let top = 0, bottom = 0, right = parent.x + parentSize.w;
+    const tops = by('top');
+    if (tops.length) {
+        top = Math.max(...tops.map(it => it.h)) + MENU_GAP;
+        let x = parent.x;
+        for (const it of tops) { pos[it.id] = { x: Math.round(x), y: Math.round(parent.y - MENU_GAP - it.h) }; x += it.w + MENU_ROW_GAP; right = Math.max(right, x - MENU_ROW_GAP); }
+    }
+    const bots = by('bottom');
+    let bottomEdge = parent.y + parentSize.h;
+    if (bots.length) {
+        let x = parent.x;
+        const y = parent.y + parentSize.h + MENU_GAP;
+        for (const it of bots) { pos[it.id] = { x: Math.round(x), y: Math.round(y) }; x += it.w + MENU_ROW_GAP; right = Math.max(right, x - MENU_ROW_GAP); bottomEdge = Math.max(bottomEdge, y + it.h); }
+    }
+    const sides = by('side');
+    if (sides.length) {
+        const x = parent.x + parentSize.w + MENU_SIDE_GAP;
+        let y = parent.y;
+        for (const it of sides) { pos[it.id] = { x: Math.round(x), y: Math.round(y) }; y += it.h + MENU_ROW_GAP; right = Math.max(right, x + it.w); bottomEdge = Math.max(bottomEdge, y - MENU_ROW_GAP); }
+    }
+    return { pos, top, bottom: Math.max(0, bottomEdge - (parent.y + parentSize.h)), width: right - parent.x };
+}
+
 /**
  * @param {{id:string, type?:string}[]} nodes
  * @param {{source:string, target:string, srcOffsetY?:number, srcOffsetX?:number, srcBubble?:number, colX?:number, colW?:number}[]} edges  srcOffsetY／X = 線的起點離來源節點上緣／左緣多少；srcBubble／colX = Flex 按鈕在第幾張 bubble、那張 bubble 左緣離節點左緣多少
@@ -120,7 +167,11 @@ export function layoutFlow(nodes, edges, sizes) {
         if (ins.length !== 1 || typeOf.get(id) === 'richmenu') continue;
         const e0 = ins[0];
         if (typeOf.get(e0.source) === 'message_flex' && Number.isInteger(e0.srcBubble)) attachedEdge.set(id, e0);
+        else if (typeOf.get(e0.source) === 'richmenu' && ['top', 'side', 'bottom'].includes(e0.menuGroup)) attachedEdge.set(id, e0);
     }
+    const menuItemsOf = (menuId) => [...attachedEdge.entries()].filter(([, e0]) => e0.source === menuId).map(([id, e0]) => ({
+        id, group: e0.menuGroup, order: e0.menuOrder, w: size(id).w, h: size(id).h,
+    }));
     const attachedOf = (flexId) => [...attachedEdge.entries()].filter(([, e0]) => e0.source === flexId).map(([id, e0]) => ({
         id, bubble: e0.srcBubble, colX: e0.colX || 0, colW: e0.colW, offY: e0.srcOffsetY, w: size(id).w, h: size(id).h,
     }));
@@ -156,10 +207,17 @@ export function layoutFlow(nodes, edges, sizes) {
         for (const id of ordered) {
             const gap = li === 0 ? ROOT_GAP : ROW_GAP;
             const w = want.get(id);
-            const y = Math.max(w === null ? bottom + gap : w, bottom + gap, ORIGIN.y);
+            const menuItems = typeOf.get(id) === 'richmenu' ? menuItemsOf(id) : [];
+            const topExt = menuItems.length ? placeAroundMenu({ x: 0, y: 0 }, size(id), menuItems).top : 0;
+            const y = Math.max(w === null ? bottom + gap : w, bottom + gap + topExt, ORIGIN.y + topExt);
             pos[id] = { x, y: Math.round(y) };
             const under = attachedOf(id);
-            if (under.length) {
+            if (menuItems.length) {
+                const blk = placeAroundMenu(pos[id], size(id), menuItems);
+                Object.assign(pos, blk.pos);
+                blockW.set(id, blk.width);
+                bottom = y + size(id).h + blk.bottom;
+            } else if (under.length) {
                 const blk = placeUnderBubbles(pos[id], size(id), under);
                 Object.assign(pos, blk.pos);
                 blockW.set(id, blk.width);

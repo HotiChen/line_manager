@@ -134,3 +134,13 @@ describe('Flex 的按鈕節點排在自己的 bubble 底下', () => {
         assert.match(lay.slice(0, 1500), /flexBubbleInfo\(src, el, e\.sourceHandle\)/);
     });
 });
+
+describe('Richmenu 的節點分三群（上／側／下）', () => {
+    it('展開與整理版面都用 placeAroundMenu／menuButtonInfo', () => {
+        assert.match(fd, /placeAroundMenu, menuGroupOf \} from '\.\.\/helper\/flow_layout\.js'/);
+        const exp = fd.slice(fd.indexOf('async expandRichmenuButtons'), fd.indexOf('async expandFlexButtons'));
+        assert.match(exp, /placeAroundMenu\(/);
+        assert.match(exp, /menuPlaced\[String\(i\)\]/);
+        assert.match(fd, /this\.menuButtonInfo\(src, e\.sourceHandle\)/);
+    });
+});
