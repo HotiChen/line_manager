@@ -11,8 +11,8 @@ export function highlightSets(selectedIds, edges) {
         const s = selected.has(e.source), t = selected.has(e.target);
         if (!s && !t) continue;
         edgeIds.add(e.id);
-        if (!s) neighbors.add(e.source);
-        if (!t) neighbors.add(e.target);
+        if (!s && e.source) neighbors.add(e.source);
+        if (!t && e.target) neighbors.add(e.target);
     }
     for (const id of selected) neighbors.delete(id);
     return { selected, neighbors, edges: edgeIds };

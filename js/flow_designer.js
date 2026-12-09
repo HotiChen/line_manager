@@ -732,6 +732,8 @@ export class FlowDesigner {
         // 右鍵選單
         this.container.addEventListener('contextmenu', (e) => {
             e.preventDefault();
+            const edgeEl = e.target.closest && e.target.closest('path.edge-path');
+            if (edgeEl && edgeEl.id) { this.showEdgeContextMenu(e.clientX, e.clientY, edgeEl.id); return; }
             const nodeEl = e.target.closest('.flow-node');
             this.showContextMenu(e.clientX, e.clientY, nodeEl ? nodeEl.id : null);
         });
@@ -1932,6 +1934,7 @@ export class FlowDesigner {
      */
     renderEdge(edge) {
 
+        if (!edge.target) { this.renderDanglingEdge(edge); return; }
         const sourceNode = this.nodes.find(n => n.id === edge.source);
         const targetNode = this.nodes.find(n => n.id === edge.target);
 
@@ -2092,6 +2095,146 @@ export class FlowDesigner {
      * 拖連線的終點把手到另一個節點 → 改接（來源與按鈕不變，彎曲重設）。
      * 放在空白處或原節點 = 取消，線維持原樣。
      */
+    /**
+     * 中斷的線（target 為 null）：線頭還在來源的紅點上，另一端是一個可拖的把手，
+     * 拖到節點上就接過去，拖到空白處就只是換位置（edge.hang = 把手相對於起點的偏移）。
+     */
+    renderDanglingEdge(edge) {
+        const sourceNode = this.nodes.find(n => n.id === edge.source);
+        const sourceElement = document.getElementById(edge.source);
+        if (!sourceNode || !sourceElement || !this.svgLayer) return;
+        if (!sourceElement.offsetWidth) { setTimeout(() => this.renderEdge(edge), 50); return; }
+        const ends = this.edgeEndpointsById(edge);
+        if (!ends) return;
+        const ns = 'http://www.w3.org/2000/svg';
+        const path = document.createElementNS(ns, 'path');
+        path.id = edge.id;
+        path.setAttribute('d', this.createCurvePath(ends.startX, ends.startY, ends.endX, ends.endY));
+        path.setAttribute('stroke', sourceNode.config.color);
+        path.setAttribute('stroke-width', '2');
+        path.setAttribute('stroke-dasharray', '6,5');
+        path.setAttribute('fill', 'none');
+        path.setAttribute('class', 'edge-path edge-dangling');
+        path.style.pointerEvents = 'stroke';
+        path.style.cursor = 'pointer';
+        path.ondblclick = () => this.deleteEdge(edge.id);
+        this.svgLayer.appendChild(path);
+
+        const handle = document.createElementNS(ns, 'circle');
+        handle.setAttribute('cx', ends.endX);
+        handle.setAttribute('cy', ends.endY);
+        handle.setAttribute('r', '8');
+        handle.setAttribute('fill', 'white');
+        handle.setAttribute('stroke', '#e74c3c');
+        handle.setAttribute('stroke-width', '2');
+        handle.setAttribute('class', 'edge-retarget-handle edge-dangling-handle');
+        handle.setAttribute('data-edge-retarget', edge.id);
+        handle.style.cursor = 'grab';
+        handle.style.pointerEvents = 'all';
+        const title = document.createElementNS(ns, 'title');
+        title.textContent = '拖到節點上就接過去';
+        handle.appendChild(title);
+        handle.addEventListener('mousedown', (e) => this.startEdgeRetarget(edge, e));
+        this.svgLayer.appendChild(handle);
+        this.refreshHighlight();
+    }
+
+    /** 中斷連線：線頭留在來源的紅點，目的地拿掉（之後可拖到別的節點）。 */
+    disconnectEdge(edgeId) {
+        const edge = this.edges.find(x => x.id === edgeId);
+        if (!edge || !edge.target) return false;
+        this.pushHistory();
+        if (edge._abortController) edge._abortController.abort();
+        for (const el of this.svgLayer.querySelectorAll(`[id="${edgeId}"], circle[data-edge-id="${edgeId}"], circle[data-edge-retarget="${edgeId}"]`)) el.remove();
+        edge.target = null;
+        edge.targetHandle = null;
+        edge.hang = { dx: 90, dy: 50 };
+        delete edge.bend;
+        this.renderEdge(edge);
+        this.updateMinimap();
+        this.saveToLocalStorage();
+        if (this.selectedNode === edge.source) this.showNodeProperties(edge.source);
+        toast.info('已中斷，拖紅色圓點到節點上就能重新連接');
+        return true;
+    }
+
+    /** 連線上的右鍵選單：連接到新節點／中斷（保留線頭）／刪除 */
+    showEdgeContextMenu(x, y, edgeId) {
+        const edge = this.edges.find(e => e.id === edgeId);
+        if (!edge) return;
+        const oldMenu = document.querySelector('.context-menu');
+        if (oldMenu) oldMenu.remove();
+        const canvasRect = this.container.getBoundingClientRect();
+        const canvasX = x - canvasRect.left + this.container.scrollLeft;
+        const canvasY = y - canvasRect.top + this.container.scrollTop;
+
+        const menu = document.createElement('div');
+        menu.className = 'context-menu edge-context-menu';
+        menu.style.left = x + 'px';
+        menu.style.top = y + 'px';
+
+        const build = () => {
+            menu.replaceChildren();
+            const toNew = this._contextMenuItem('bi-plus-circle', '#27ae60', '連接到新節點', true);
+            toNew.onclick = () => this._renderEdgeNewNodeTypes(menu, edge, canvasX, canvasY, build);
+            menu.appendChild(toNew);
+            if (edge.target) {
+                const cut = this._contextMenuItem('bi-scissors', '#e67e22', '中斷連線（保留線頭）');
+                cut.onclick = () => { menu.remove(); this.disconnectEdge(edge.id); };
+                menu.appendChild(cut);
+            }
+            const divider = document.createElement('div');
+            divider.className = 'context-menu-divider';
+            menu.appendChild(divider);
+            const del = this._contextMenuItem('bi-trash', '#e74c3c', '刪除連線');
+            del.onclick = () => { menu.remove(); this.deleteEdge(edge.id); };
+            menu.appendChild(del);
+        };
+        build();
+        menu.addEventListener('click', (e) => e.stopPropagation());
+        document.body.appendChild(menu);
+        this._fitContextMenu(menu);
+
+        const close = (e) => {
+            if (!menu.isConnected) { stop(); return; }
+            if (e && e.type !== 'keydown' && e.type !== 'wheel' && menu.contains(e.target)) return;
+            if (e && e.type === 'keydown' && e.key !== 'Escape') return;
+            menu.remove();
+            stop();
+        };
+        const events = ['pointerdown', 'contextmenu', 'keydown', 'wheel'];
+        const stop = () => events.forEach(t => document.removeEventListener(t, close, true));
+        setTimeout(() => events.forEach(t => document.addEventListener(t, close, true)), 0);
+    }
+
+    /** 連線右鍵第二層：選節點類型，建好就把這條線接過去 */
+    _renderEdgeNewNodeTypes(menu, edge, canvasX, canvasY, onBack) {
+        this._contextMenuPage(menu, onBack);
+        const categories = { trigger: '觸發器', message: '訊息', action: '動作', end: '其他' };
+        Object.entries(categories).forEach(([category, categoryLabel], idx) => {
+            if (idx > 0) {
+                const divider = document.createElement('div');
+                divider.className = 'context-menu-divider';
+                menu.appendChild(divider);
+            }
+            menu.appendChild(this._contextMenuHeader(categoryLabel));
+            Object.entries(NodeTypeConfig)
+                .filter(([, config]) => config.category === category)
+                .forEach(([type, config]) => {
+                    const item = this._contextMenuItem(config.icon, config.color, config.label);
+                    item.onclick = () => {
+                        menu.remove();
+                        const node = this.addNode(type, this._contextMenuPosition(canvasX, canvasY));
+                        if (node && !this.retargetEdge(edge.id, node.id)) {
+                            toast.warning('新節點已建立，但這條線沒有接過去');
+                        }
+                    };
+                    menu.appendChild(item);
+                });
+        });
+        this._fitContextMenu(menu);
+    }
+
     startEdgeRetarget(edge, e) {
         if (e.button !== 0) return;
         e.preventDefault();
@@ -2146,6 +2289,14 @@ export class FlowDesigner {
             this.retargeting = null;
             const n = nodeAt(ev);
             if (n) this.retargetEdge(edge.id, n.id);
+            else if (!edge.target) {
+                // 中斷的線拖到空白處：只是把線頭放在那裡
+                const p = toCanvas(ev);
+                edge.hang = { dx: p.x - ends.startX, dy: p.y - ends.startY };
+                for (const el of this.svgLayer.querySelectorAll(`[id="${edge.id}"], circle[data-edge-retarget="${edge.id}"]`)) el.remove();
+                this.renderEdge(edge);
+                this.saveToLocalStorage();
+            }
         };
         document.addEventListener('mousemove', onMove);
         document.addEventListener('mouseup', onUp);
@@ -2170,6 +2321,7 @@ export class FlowDesigner {
         this.pushHistory();
         edge.target = newTargetId;
         delete edge.bend;
+        delete edge.hang;
         if (edge._abortController) edge._abortController.abort();
         for (const el of this.svgLayer.querySelectorAll(`[id="${edgeId}"], circle[data-edge-id="${edgeId}"], circle[data-edge-retarget="${edgeId}"]`)) el.remove();
         this.renderEdge(edge);
@@ -2763,7 +2915,7 @@ export class FlowDesigner {
 
             // 找到所有從 current 出發的連線
             this.edges.forEach(edge => {
-                if (edge.source === current) {
+                if (edge.source === current && edge.target) {
                     queue.push(edge.target);
                 }
             });
@@ -3233,7 +3385,7 @@ export class FlowDesigner {
                     }
                     const endEl = this.svgLayer && this.svgLayer.querySelector(`circle[data-edge-retarget="${edge.id}"]`);
                     if (ends && endEl) {
-                        endEl.setAttribute('cx', ends.endX - FlowDesigner.RETARGET_HANDLE_OFFSET);
+                        endEl.setAttribute('cx', edge.target ? ends.endX - FlowDesigner.RETARGET_HANDLE_OFFSET : ends.endX);
                         endEl.setAttribute('cy', ends.endY);
                     }
                 } else {
@@ -3249,6 +3401,10 @@ export class FlowDesigner {
      * 計算連線的路徑（用於拖動更新）
      */
     calculateEdgePath(edge) {
+        if (!edge.target) {
+            const d = this.edgeEndpointsById(edge);
+            return d ? this.createCurvePath(d.startX, d.startY, d.endX, d.endY) : null;
+        }
         const sourceNode = this.nodes.find(n => n.id === edge.source);
         const targetNode = this.nodes.find(n => n.id === edge.target);
 
@@ -3352,6 +3508,17 @@ export class FlowDesigner {
     }
 
     edgeEndpointsById(edge) {
+        if (!edge.target) {
+            // 中斷的線：終點 = 起點 + hang 偏移
+            const src = this.nodes.find(n => n.id === edge.source);
+            const srcEl = document.getElementById(edge.source);
+            if (!src || !srcEl) return null;
+            const dot = this.outputDotPoint(src, srcEl, edge.sourceHandle);
+            const startX = dot ? dot.x : (src.position?.x ?? 0) + srcEl.offsetWidth;
+            const startY = dot ? dot.y : (src.position?.y ?? 0) + srcEl.offsetHeight / 2;
+            const h = edge.hang || { dx: 90, dy: 50 };
+            return { startX, startY, endX: startX + h.dx, endY: startY + h.dy };
+        }
         const sourceNode = this.nodes.find(n => n.id === edge.source);
         const targetNode = this.nodes.find(n => n.id === edge.target);
         const sourceElement = document.getElementById(edge.source);
