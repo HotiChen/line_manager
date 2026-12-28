@@ -124,6 +124,17 @@ function installFetchMock(routes) {
 
 const CREATE_MENU = 'https://api.line.me/v2/bot/richmenu';
 const ALL_RICHMENU = 'https://api.line.me/v2/bot/user/all/richmenu';
+/** GET /v2/bot/user/all/richmenu —— 只比對「沒有後綴」的網址 */
+const GET_DEFAULT = /\/v2\/bot\/user\/all\/richmenu$/;
+/**
+ * LINE 文件：Set default rich menu = POST /v2/bot/user/all/richmenu/{richMenuId}，沒有 body。
+ * 只給 id 就比對那一個選單；不給 id 比對任何 /{id}。
+ */
+const SET_DEFAULT = (id) => id
+    ? new RegExp(`/v2/bot/user/all/richmenu/${id}$`)
+    : /\/v2\/bot\/user\/all\/richmenu\/[^/]+$/;
+/** 舊的錯誤寫法（POST 不帶 ID）在真 LINE 會 404；mock 照實回 404，避免測試對錯網址也綠燈 */
+const WRONG_SET_DEFAULT = { match: GET_DEFAULT, method: 'POST', respond: { status: 404, text: '{"message":"Not found"}' } };
 
 /** 建立選單成功的標準回應 */
 function createMenuOk(id = 'richmenu-new') {
@@ -318,7 +329,7 @@ describe('handleSyncRichmenus — 編輯既有選單', () => {
 
     it('update 不可被丟掉：要建新選單、搬圖、改別名、刪舊選單', async () => {
         mock = installFetchMock([
-            { match: ALL_RICHMENU, method: 'GET', respond: { status: 200, json: { richMenuId: 'other' } } },
+            { match: GET_DEFAULT, method: 'GET', respond: { status: 200, json: { richMenuId: 'other' } } },
             { match: /\/v2\/bot\/richmenu$/, method: 'POST', respond: createMenuOk('richmenu-new') },
             { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-old\/content/, method: 'GET', respond: new Response(new Uint8Array([9, 9]), { status: 200, headers: { 'Content-Type': 'image/png' } }) },
             { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-new\/content/, method: 'POST', respond: { status: 200, json: {} } },
@@ -357,7 +368,7 @@ describe('handleSyncRichmenus — 編輯既有選單', () => {
 
     it('沒有新圖片時，要把舊選單的圖搬到新選單', async () => {
         mock = installFetchMock([
-            { match: ALL_RICHMENU, method: 'GET', respond: { status: 200, json: { richMenuId: 'other' } } },
+            { match: GET_DEFAULT, method: 'GET', respond: { status: 200, json: { richMenuId: 'other' } } },
             { match: /\/v2\/bot\/richmenu$/, method: 'POST', respond: createMenuOk('richmenu-new') },
             { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-old\/content/, method: 'GET', respond: new Response(new Uint8Array([9, 9]), { status: 200, headers: { 'Content-Type': 'image/png' } }) },
             { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-new\/content/, method: 'POST', respond: { status: 200, json: {} } },
@@ -381,7 +392,7 @@ describe('handleSyncRichmenus — 編輯既有選單', () => {
 
     it('中途失敗時要刪掉剛建立的新選單，且不可刪舊選單', async () => {
         mock = installFetchMock([
-            { match: ALL_RICHMENU, method: 'GET', respond: { status: 200, json: { richMenuId: 'other' } } },
+            { match: GET_DEFAULT, method: 'GET', respond: { status: 200, json: { richMenuId: 'other' } } },
             { match: /\/v2\/bot\/richmenu$/, method: 'POST', respond: createMenuOk('richmenu-new') },
             { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-old\/content/, method: 'GET', respond: new Response(new Uint8Array([9, 9]), { status: 200 }) },
             { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-new\/content/, method: 'POST', respond: { status: 500, text: 'upload exploded' } },
@@ -402,12 +413,13 @@ describe('handleSyncRichmenus — 編輯既有選單', () => {
 
     it('舊選單原本是預設時，新選單要接手成為預設', async () => {
         mock = installFetchMock([
-            { match: ALL_RICHMENU, method: 'GET', respond: { status: 200, json: { richMenuId: 'richmenu-old' } } },
+            { match: GET_DEFAULT, method: 'GET', respond: { status: 200, json: { richMenuId: 'richmenu-old' } } },
             { match: /\/v2\/bot\/richmenu$/, method: 'POST', respond: createMenuOk('richmenu-new') },
             { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-old\/content/, method: 'GET', respond: new Response(new Uint8Array([9]), { status: 200 }) },
             { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-new\/content/, method: 'POST', respond: { status: 200, json: {} } },
             { match: /\/v2\/bot\/richmenu\/alias\/list$/, method: 'GET', respond: { status: 200, json: { aliases: [] } } },
-            { match: ALL_RICHMENU, method: 'POST', respond: { status: 200, json: {} } },
+            { match: SET_DEFAULT(), method: 'POST', respond: { status: 200, json: {} } },
+            WRONG_SET_DEFAULT,
             { match: /\/v2\/bot\/richmenu\/richmenu-old$/, method: 'DELETE', respond: { status: 200, json: {} } },
         ]);
 
@@ -415,9 +427,111 @@ describe('handleSyncRichmenus — 編輯既有選單', () => {
             update: [{ richMenuId: 'richmenu-old', name: 'x', diamention: [2500, 1686], areas: [] }],
         }), env, 'U-test');
 
-        const setDefault = mock.find('POST', ALL_RICHMENU);
+        const setDefault = mock.find('POST', SET_DEFAULT());
         assert.equal(setDefault.length, 1, '原本是預設就必須重新指定');
-        assert.equal(setDefault[0].body.richMenuId, 'richmenu-new');
+        assert.match(setDefault[0].url, SET_DEFAULT('richmenu-new'), '新選單 ID 要放在網址上');
+        assert.equal(setDefault[0].raw, undefined, 'LINE 的設定預設 API 沒有 body');
+        assert.equal(mock.find('POST', GET_DEFAULT).length, 0, '不可再打不帶 ID 的舊網址');
+    });
+
+    // 共用：編輯 richmenu-old → richmenu-new，可指定別名清單與各步驟的回應
+    function updateRoutes({ defaultId = 'other', aliases = [], setDefault = { status: 200, json: {} }, deleteOld = { status: 200, json: {} } } = {}) {
+        return [
+            { match: GET_DEFAULT, method: 'GET', respond: { status: 200, json: { richMenuId: defaultId } } },
+            { match: /\/v2\/bot\/richmenu$/, method: 'POST', respond: createMenuOk('richmenu-new') },
+            { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-old\/content/, method: 'GET', respond: () => new Response(new Uint8Array([9]), { status: 200 }) },
+            { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-new\/content/, method: 'POST', respond: { status: 200, json: {} } },
+            { match: /\/v2\/bot\/richmenu\/alias\/list$/, method: 'GET', respond: { status: 200, json: { aliases } } },
+            { match: /\/v2\/bot\/richmenu\/alias\/main$/, method: 'POST', respond: { status: 200, json: {} } },
+            { match: /\/v2\/bot\/richmenu\/alias\/main$/, method: 'DELETE', respond: { status: 200, json: {} } },
+            { match: /\/v2\/bot\/richmenu\/alias$/, method: 'POST', respond: { status: 200, json: {} } },
+            { match: SET_DEFAULT(), method: 'POST', respond: setDefault },
+            WRONG_SET_DEFAULT,
+            { match: /\/v2\/bot\/richmenu\/richmenu-old$/, method: 'DELETE', respond: deleteOld },
+            { match: /\/v2\/bot\/richmenu\/richmenu-new$/, method: 'DELETE', respond: { status: 200, json: {} } },
+        ];
+    }
+    const updateMain = () => jsonRequest({
+        update: [{ richMenuId: 'richmenu-old', name: '主選單', diamention: [2500, 1686], areas: [], alias: 'main' }],
+    });
+
+    it('設預設失敗回滾時，別名 main 要改回舊選單，再刪新選單', async () => {
+        mock = installFetchMock(updateRoutes({
+            defaultId: 'richmenu-old',
+            aliases: [{ richMenuAliasId: 'main', richMenuId: 'richmenu-old' }],
+            setDefault: { status: 500, text: '{"message":"boom"}' },
+        }));
+
+        const body = await (await handleSyncRichmenus(updateMain(), env, 'U-test')).json();
+
+        assert.equal(body.updated.length, 0);
+        assert.equal(body.setDefault, null, '失敗就不能回報預設已換');
+        assert.match(body.errors[0].error, /boom/);
+
+        const aliasPosts = mock.find('POST', /\/alias\/main$/);
+        assert.equal(aliasPosts.length, 2, '先指到新選單，失敗後再指回舊選單');
+        assert.equal(aliasPosts[0].body.richMenuId, 'richmenu-new');
+        assert.equal(aliasPosts[1].body.richMenuId, 'richmenu-old', '別名不可留在已刪除的選單上');
+        assert.ok(
+            mock.calls.lastIndexOf(aliasPosts[1]) < mock.indexOf('DELETE', /\/richmenu\/richmenu-new$/),
+            '別名要先改回去，再刪新選單'
+        );
+        assert.equal(mock.find('DELETE', '/richmenu/richmenu-old').length, 0, '舊選單必須留著');
+        assert.equal(mock.find('POST', SET_DEFAULT('richmenu-old')).length, 0, '預設沒換成功，就不用改回');
+    });
+
+    it('刪舊選單失敗回滾時，別名與預設都要改回舊選單', async () => {
+        mock = installFetchMock(updateRoutes({
+            defaultId: 'richmenu-old',
+            aliases: [{ richMenuAliasId: 'main', richMenuId: 'richmenu-old' }],
+            deleteOld: { status: 500, text: '{"message":"delete failed"}' },
+        }));
+
+        const body = await (await handleSyncRichmenus(updateMain(), env, 'U-test')).json();
+
+        assert.equal(body.updated.length, 0);
+        assert.equal(body.setDefault, null);
+        assert.match(body.errors[0].error, /delete failed/);
+        assert.equal(mock.find('POST', /\/alias\/main$/).at(-1).body.richMenuId, 'richmenu-old');
+        const defaults = mock.find('POST', SET_DEFAULT());
+        assert.deepEqual(
+            defaults.map(c => c.url.split('/').pop()),
+            ['richmenu-new', 'richmenu-old'],
+            '預設先換到新選單，失敗後要換回舊選單'
+        );
+        assert.equal(mock.find('DELETE', /\/richmenu\/richmenu-new$/).length, 1);
+    });
+
+    it('別名是這次才新建的，回滾時要刪掉別名，不可留一個指向已刪選單的別名', async () => {
+        mock = installFetchMock(updateRoutes({
+            aliases: [],
+            deleteOld: { status: 500, text: '{"message":"delete failed"}' },
+        }));
+
+        await handleSyncRichmenus(updateMain(), env, 'U-test');
+
+        assert.equal(mock.find('POST', /\/richmenu\/alias$/).length, 1, '新建別名');
+        const iDelAlias = mock.indexOf('DELETE', /\/alias\/main$/);
+        assert.ok(iDelAlias > -1, '回滾要刪掉新建的別名');
+        assert.ok(iDelAlias < mock.indexOf('DELETE', /\/richmenu\/richmenu-new$/));
+    });
+
+    it('改回別名也失敗時，錯誤訊息要講出來（不可假裝已復原）', async () => {
+        let aliasCalls = 0;
+        const routes = updateRoutes({
+            aliases: [{ richMenuAliasId: 'main', richMenuId: 'richmenu-old' }],
+            deleteOld: { status: 500, text: '{"message":"delete failed"}' },
+        });
+        routes.unshift({
+            match: /\/v2\/bot\/richmenu\/alias\/main$/, method: 'POST',
+            respond: () => (++aliasCalls === 1 ? { status: 200, json: {} } : { status: 500, text: '{"message":"alias down"}' }),
+        });
+        mock = installFetchMock(routes);
+
+        const body = await (await handleSyncRichmenus(updateMain(), env, 'U-test')).json();
+
+        assert.match(body.errors[0].error, /delete failed/);
+        assert.match(body.errors[0].error, /alias down/, '復原失敗要讓使用者知道別名可能壞了');
     });
 });
 
@@ -433,7 +547,7 @@ describe('handleSyncRichmenus — 編輯後分眾規則跟著換 ID', () => {
     afterEach(() => { if (mock) mock.restore(); mock = null; });
 
     const routesFor = (deleteOk = true) => [
-        { match: ALL_RICHMENU, method: 'GET', respond: { status: 200, json: { richMenuId: 'other' } } },
+        { match: GET_DEFAULT, method: 'GET', respond: { status: 200, json: { richMenuId: 'other' } } },
         { match: /\/v2\/bot\/richmenu$/, method: 'POST', respond: createMenuOk('richmenu-new') },
         { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-old\/content/, method: 'GET', respond: new Response(new Uint8Array([9]), { status: 200, headers: { 'Content-Type': 'image/png' } }) },
         { match: /api-data\.line\.me\/v2\/bot\/richmenu\/richmenu-new\/content/, method: 'POST', respond: { status: 200, json: {} } },
@@ -486,7 +600,8 @@ describe('handleSyncRichmenus — 設定預設選單', () => {
     it('剛新增、還沒有 ID 的選單也能設為預設（用 name 對回去）', async () => {
         mock = installFetchMock([
             { match: /\/v2\/bot\/richmenu$/, method: 'POST', respond: createMenuOk('richmenu-fresh') },
-            { match: ALL_RICHMENU, method: 'POST', respond: { status: 200, json: {} } },
+            { match: SET_DEFAULT(), method: 'POST', respond: { status: 200, json: {} } },
+            WRONG_SET_DEFAULT,
         ]);
 
         const res = await handleSyncRichmenus(jsonRequest({
@@ -496,16 +611,18 @@ describe('handleSyncRichmenus — 設定預設選單', () => {
 
         const body = await res.json();
         assert.deepEqual(body.errors, []);
-        const call = mock.find('POST', ALL_RICHMENU)[0];
+        const call = mock.find('POST', SET_DEFAULT())[0];
         assert.ok(call, '必須真的呼叫設定預設的 API');
-        assert.equal(call.body.richMenuId, 'richmenu-fresh');
+        assert.match(call.url, SET_DEFAULT('richmenu-fresh'));
+        assert.equal(call.raw, undefined, 'LINE 的設定預設 API 沒有 body');
         assert.equal(body.setDefault.richMenuId, 'richmenu-fresh');
     });
 
     it('新增必須排在設定預設之前', async () => {
         mock = installFetchMock([
             { match: /\/v2\/bot\/richmenu$/, method: 'POST', respond: createMenuOk('richmenu-fresh') },
-            { match: ALL_RICHMENU, method: 'POST', respond: { status: 200, json: {} } },
+            { match: SET_DEFAULT(), method: 'POST', respond: { status: 200, json: {} } },
+            WRONG_SET_DEFAULT,
         ]);
 
         await handleSyncRichmenus(jsonRequest({
@@ -514,14 +631,15 @@ describe('handleSyncRichmenus — 設定預設選單', () => {
         }), env, 'U-test');
 
         assert.ok(
-            mock.indexOf('POST', /\/v2\/bot\/richmenu$/) < mock.indexOf('POST', ALL_RICHMENU),
+            mock.indexOf('POST', /\/v2\/bot\/richmenu$/) < mock.indexOf('POST', SET_DEFAULT()),
             'setDefault 不可與 add 併發'
         );
     });
 
     it('設定預設失敗時 results.setDefault 不可被填上', async () => {
         mock = installFetchMock([
-            { match: ALL_RICHMENU, method: 'POST', respond: { status: 400, text: '{"message":"richMenuId not found"}' } },
+            { match: SET_DEFAULT('richmenu-ghost'), method: 'POST', respond: { status: 400, text: '{"message":"richMenuId not found"}' } },
+            WRONG_SET_DEFAULT,
         ]);
 
         const res = await handleSyncRichmenus(jsonRequest({

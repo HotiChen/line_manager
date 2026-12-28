@@ -463,14 +463,18 @@ async function repointAlias(aliasId, richMenuId, token, existingAliases) {
   if (!res.ok) throw await lineError(res, exists ? "更新別名失敗" : "建立別名失敗");
 }
 
+/**
+ * setDefaultRichMenu
+ *
+ * LINE 文件（Set default rich menu）：POST /v2/bot/user/all/richmenu/{richMenuId}，
+ * 選單 ID 放在網址上、沒有 request body。之前的寫法把 ID 放在 JSON body、
+ * 網址少了 /{richMenuId}，LINE 回 404，「設為預設」與「編輯目前的預設選單」都會失敗。
+ */
 async function setDefaultRichMenu(richMenuId, token) {
-  const res = await fetch(`${LINE_API}/user/all/richmenu`, {
+  if (!richMenuId) throw new Error("設定預設選單失敗：缺少 richMenuId");
+  const res = await fetch(`${LINE_API}/user/all/richmenu/${encodeURIComponent(richMenuId)}`, {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({ richMenuId })
+    headers: { Authorization: `Bearer ${token}` }
   });
   if (!res.ok) throw await lineError(res, "設定預設選單失敗");
 }
@@ -541,6 +545,9 @@ async function handleUpdateMenus(update, token, results) {
   for (const item of update) {
     const oldRichMenuId = item.richMenuId;
     let newRichMenuId = null;
+    // 回滾用：別名原本指到哪裡（null 代表別名是這次才新建的）、預設是否已被換掉
+    let aliasRollback = null;
+    let defaultSwitched = false;
 
     try {
       if (!oldRichMenuId) throw new Error("缺少要取代的 richMenuId");
@@ -559,13 +566,15 @@ async function handleUpdateMenus(update, token, results) {
       // 3. 別名指到新選單
       if (item.alias) {
         const existing = await fetchAliasList(token);
+        const prev = existing.find(a => a.richMenuAliasId === item.alias);
         await repointAlias(item.alias, newRichMenuId, token, existing);
+        aliasRollback = { aliasId: item.alias, previousRichMenuId: prev ? prev.richMenuId : null };
       }
 
       // 4. 舊的是預設選單的話，由新的接手
       if (currentDefaultId && currentDefaultId === oldRichMenuId) {
         await setDefaultRichMenu(newRichMenuId, token);
-        results.setDefault = { name: item.name, richMenuId: newRichMenuId };
+        defaultSwitched = true;
       }
 
       // 5. 一切就緒才刪舊的
@@ -575,16 +584,62 @@ async function handleUpdateMenus(update, token, results) {
       });
       if (!delRes.ok) throw await lineError(delRes, "刪除舊選單失敗");
 
+      if (defaultSwitched) results.setDefault = { name: item.name, richMenuId: newRichMenuId };
       results.updated.push({
         name: item.name,
         richMenuId: newRichMenuId,
         previousRichMenuId: oldRichMenuId
       });
     } catch (err) {
+      // 先把別名、預設改回舊選單，再刪新選單；否則別名（例如 main）會指到
+      // 已刪除的 ID，lm:menu?tab=main 這類切換就會壞掉。
+      const rollbackErrors = await rollbackUpdate({
+        aliasRollback, defaultSwitched, oldRichMenuId, newRichMenuId, token
+      });
       if (newRichMenuId) await deleteRichMenuQuietly(newRichMenuId, token);
-      results.errors.push({ name: item.name, richMenuId: oldRichMenuId, error: err.message });
+      const message = rollbackErrors.length
+        ? `${err.message}（復原時也出錯：${rollbackErrors.join("；")}）`
+        : err.message;
+      results.errors.push({ name: item.name, richMenuId: oldRichMenuId, error: message });
     }
   }
+}
+
+/**
+ * rollbackUpdate
+ * 編輯失敗時把別名與預設選單還原到舊選單。每一步各自 try，盡量多救回一點，
+ * 回傳沒救回來的說明（不 throw，呼叫端照樣要刪新選單、回報原本的錯誤）。
+ */
+async function rollbackUpdate({ aliasRollback, defaultSwitched, oldRichMenuId, newRichMenuId, token }) {
+  const errors = [];
+
+  if (aliasRollback) {
+    const { aliasId, previousRichMenuId } = aliasRollback;
+    try {
+      if (previousRichMenuId) {
+        await repointAlias(aliasId, previousRichMenuId, token, [{ richMenuAliasId: aliasId }]);
+      } else if (newRichMenuId) {
+        // 別名是這次才建的：刪掉，不要留一個指向已刪選單的別名
+        const res = await fetch(`${LINE_API}/richmenu/alias/${encodeURIComponent(aliasId)}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (!res.ok) throw await lineError(res, "刪除別名失敗");
+      }
+    } catch (e) {
+      errors.push(`別名 ${aliasId}：${e.message}`);
+    }
+  }
+
+  if (defaultSwitched && oldRichMenuId) {
+    try {
+      await setDefaultRichMenu(oldRichMenuId, token);
+    } catch (e) {
+      errors.push(`預設選單：${e.message}`);
+    }
+  }
+
+  return errors;
 }
 
 /**
